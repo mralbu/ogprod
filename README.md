@@ -33,6 +33,7 @@ Geospatial tables are stored as Hilbert-sorted **GeoParquet 1.1** (`EPSG:4326`, 
 | `argentina` | Argentina (`AR`) | Secretaría de Energía (2006–present) | Field rollup (default; oil, gas, water + water/gas/CO₂ inj) + local well parser | Fields (Yacimientos), wells (Capítulo IV) |
 | `netherlands` | Netherlands (`NL`) | NLOG / TNO (2003–present) | Well (oil, cond, gas, water + water/gas inj) | Fields, facilities/platforms, wells |
 | `colombia` | Colombia (`CO`) | ANH / `datos.gov.co` + SGC BIP (2014–present) | Field (oil, gas) | Fields (RUTY polygons + ANH sedimentary basins), wells (SGC BIP) |
+| `guyana` | Guyana (`GY`) | Ministry of Natural Resources PMP (2019–present) | Per-FPSO oil + Stabroek block gas/water & injection | Fields (7 Stabroek PPL Annex A ringfences), FPSOs (5 active hubs with capacities) |
 
 ## Quickstart
 

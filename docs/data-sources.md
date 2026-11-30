@@ -25,6 +25,7 @@ Last reviewed: November 2026.
 | **Built (v2)** | Netherlands | `netherlands` | NLOG (TNO) | Well | Monthly, 2003–present | O, C, G, W, WI, GI | F, Fac, W | Datacenter REST API + OGC WFS (ED50/UTM31N); CI-friendly |
 | **Tier 1 (blocked in CI)** | USA — Alaska | `us-ak` | AOGCC (+ ADNR GIS) | Well | Monthly, all history (pre/post-2000) | O, NGL, G, W, Inj | F (ADNR Unit/PA), Fac, W | `DataMinerAll.zip` (~30 MB) gated by **DataDome** anti-bot on `alaska.gov` (local-only refresh); ADNR ArcGIS polygons are open |
 | **Built (v2)** | Colombia | `colombia` | ANH (`datos.gov.co`) + SGC BIP | Field | Monthly, 2014–present | O, G | F (RUTY WFS, reconciled) + basins, W (SGC BIP) | Socrata API (CC BY-SA 4.0) + ANH Geovisor WFS + SGC BIP ArcGIS REST; CI-friendly |
+| **Built (v2)** | Guyana | `guyana` | Ministry of Natural Resources (PMP) | Per-FPSO oil + block gas/water | Monthly (from daily), Dec 2019–present | O, G, W, WI, GI | F (7 Stabroek PPL Annex A ringfences), Fac (5 FPSOs w/ cap) | `petroleum.gov.gy` WP REST + live Google Sheets CSVs; CI-friendly |
 | **Tier 2** | Denmark | `denmark` | Danish Energy Agency (ENS) | Field | Monthly 2018+ (yearly 1972+) | O, G, W, WI, GI | F, Fac, W | Excel spreadsheets + SHP/WFS (ED50/UTM32N) |
 | **Tier 2** | Canada — Offshore NL | `canada-nl` | C-NLOER (ex-C-NLOPB) | Well & Field | Monthly, 1997–present | O, G, W | Licences, W (5 fields, 4 hubs) | HTML/tables + Data Hub SHP; small high-value offshore set |
 | **Tier 2** | Italy | `italy` | MASE / UNMIG | Concession | Monthly, 2004–present | O (`kg`), C (`kg`), G | Conc, Fac, W | Single CSV (CC BY 4.0) + ArcGIS Online WebGIS |
@@ -34,7 +35,7 @@ Last reviewed: November 2026.
 | **Tier 3** | New Zealand | `new-zealand` | NZP&M / MBIE | Field / National | Quarterly national / annual field | O, C, G | Geodata (RealMe login) | Non-monthly; Imperva bot protection on MBIE |
 | **Tier 3** | Peru | `peru` | Perupetro | Lot (*Lote*) | Monthly | O, NGL, G | Lot maps | PDF-first / irregular Excel workbooks |
 | **Tier 3** | Germany | `germany` | LBEG (Lower Saxony) | Field | Annual | O, G | Map server | Annual granularity only |
-| **Closed / Macro** | OPEC, Russia, India, Malaysia, Indonesia, Guyana, Angola | — | JODI / EIA / OPEC / IEA | Country (or gated) | Monthly / Annual | National totals | None / paywalled | Use EIA/JODI for `ogprod audit` macro validation, not Layer 1 |
+| **Closed / Macro** | OPEC, Russia, India, Malaysia, Indonesia, Angola | — | JODI / EIA / OPEC / IEA | Country (or gated) | Monthly / Annual | National totals | None / paywalled | Use EIA/JODI for `ogprod audit` macro validation, not Layer 1 |
 
 ¹ **Streams:** `O` crude oil, `C` condensate, `NGL` natural gas liquids, `G` natural gas, `W` produced water, `WI` water injection, `GI` gas injection, `CO₂` CO₂ injection, `Inj` multi-fluid injection.  
 ² **Geo Layers:** `F` field polygons, `Fac` facilities/platforms/installations (`cap` = capacities reported), `W` wells/boreholes, `Conc` concessions.
