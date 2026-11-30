@@ -920,34 +920,36 @@ def _build_meta(
         last_p = rec.get("last_period")
         licence_label = conn.licence if conn else "Public open data"
         licence_url = conn.licence_url if conn else ""
-        sources_list.append(
-            {
-                "id": src,
-                "country": conn.country if conn else src.title(),
-                "country_code": conn.country_code if conn else src[:2].upper(),
-                "publisher": conn.publisher if conn else src,
-                "docs_url": conn.docs_url if conn else "",
-                "licence": licence_label,
-                "licence_url": licence_url,
-                "entity_type": conn.entity_type.value if conn else "field",
-                "bbox": _source_bbox(src, geo_frames),
-                "years": years,
-                "first_period": _date_opt(first_p),
-                "last_period": _date_opt(last_p),
-                "updated_at": local_manifest.get(src, {}).get("updated_at"),
-                "counts": {
-                    "production_rows": int(rec["rows"]),
-                    "producing_entities": int(rec["producing_entities"]),
-                    "fields": int(rec["fields"]),
-                    "facilities": int(rec["facilities"]),
-                    "wells": int(rec["wells"]),
-                },
-                "latest_oil_bpd": latest_oil,
-                "latest_gas_e3m3d": latest_gas,
-                "available_products": products,
-                "known_gaps": _known_gaps_for_source(src),
-            }
-        )
+        methodology_note = conn.methodology_note if conn else None
+        source_entry: dict[str, Any] = {
+            "id": src,
+            "country": conn.country if conn else src.title(),
+            "country_code": conn.country_code if conn else src[:2].upper(),
+            "publisher": conn.publisher if conn else src,
+            "docs_url": conn.docs_url if conn else "",
+            "licence": licence_label,
+            "licence_url": licence_url,
+            "entity_type": conn.entity_type.value if conn else "field",
+            "bbox": _source_bbox(src, geo_frames),
+            "years": years,
+            "first_period": _date_opt(first_p),
+            "last_period": _date_opt(last_p),
+            "updated_at": local_manifest.get(src, {}).get("updated_at"),
+            "counts": {
+                "production_rows": int(rec["rows"]),
+                "producing_entities": int(rec["producing_entities"]),
+                "fields": int(rec["fields"]),
+                "facilities": int(rec["facilities"]),
+                "wells": int(rec["wells"]),
+            },
+            "latest_oil_bpd": latest_oil,
+            "latest_gas_e3m3d": latest_gas,
+            "available_products": products,
+            "known_gaps": _known_gaps_for_source(src),
+        }
+        if methodology_note:
+            source_entry["methodology_note"] = methodology_note
+        sources_list.append(source_entry)
 
     return {
         "schema_version": 2,

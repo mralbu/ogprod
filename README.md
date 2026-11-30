@@ -34,6 +34,7 @@ Geospatial tables are stored as Hilbert-sorted **GeoParquet 1.1** (`EPSG:4326`, 
 | `netherlands` | Netherlands (`NL`) | NLOG / TNO (2003–present) | Well (oil, cond, gas, water + water/gas inj) | Fields, facilities/platforms, wells |
 | `colombia` | Colombia (`CO`) | ANH / `datos.gov.co` + SGC BIP (2014–present) | Field (oil, gas) | Fields (RUTY polygons + ANH sedimentary basins), wells (SGC BIP) |
 | `guyana` | Guyana (`GY`) | Ministry of Natural Resources PMP (2019–present) | Per-FPSO oil + Stabroek block gas/water & injection | Fields (7 Stabroek PPL Annex A ringfences), FPSOs (5 active hubs with capacities) |
+| `italy` | Italy (`IT`) | MASE / UNMIG (2004–present) | Concession (oil, cond, LPG, gas; liquids converted from `kg` per ADR 0013) | Concessions (hydrocarbon + storage), platforms & onshore plants, productive wells |
 
 ## Quickstart
 
@@ -48,6 +49,7 @@ uv run ogprod ingest uk --data-dir ./data
 uv run ogprod ingest argentina --year 2025 --year 2026 --data-dir ./data
 uv run ogprod ingest netherlands --data-dir ./data
 uv run ogprod ingest colombia --data-dir ./data
+uv run ogprod ingest italy --data-dir ./data
 uv run ogprod coverage --data-dir ./data
 uv run ogprod sql "SELECT source, field_name, round(sum(oil_prod), 0) AS oil_bpd FROM production WHERE period = '2025-01-01' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 10" --data-dir ./data
 ```
@@ -65,6 +67,7 @@ db.ingest("uk")
 db.ingest("argentina", year=[2025, 2026])
 db.ingest("netherlands")
 db.ingest("colombia")
+db.ingest("italy")
 
 df = db.production(source="brazil", start="2026-01")
 fields = db.fields()  # GeoParquet 1.1 polygons / points
@@ -103,4 +106,5 @@ just complexity  # radon
   - **United Kingdom (`uk`) — NSTA:** [NSTA User Agreement](https://www.nstauthority.co.uk/site-tools/access-to-information/) (non-commercial reuse). Contains information provided by the North Sea Transition Authority and/or other third parties ([NSTA Production Data](https://www.nstauthority.co.uk/data-and-insights/data/themes/production/) & [NSTA Open Data Hub](https://open-data-ukcs-transition.hub.arcgis.com/)).
   - **Argentina (`argentina`) — Secretaría de Energía:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Source: [Producción de petróleo y gas por pozo — Capítulo IV](https://datos.gob.ar/dataset/energia-produccion-petroleo-gas-por-pozo-capitulo-iv) and [Yacimientos](https://datos.gob.ar/dataset/energia-produccion-hidrocarburos---yacimientos) (`datos.gob.ar` / Secretaría de Energía de la Nación), normalized and aggregated to field level by `ogprod`.
   - **Netherlands (`netherlands`) — NLOG (TNO):** [NLOG Disclaimer](https://www.nlog.nl/en/disclaimer) (free reuse and redistribution with attribution). Source: [NLOG Production & Injection Data](https://www.nlog.nl/en/production-and-injection-data) and [GDN GeoServices OGC WFS](https://www.nlog.nl/en/files-interactive-map) (TNO – Geological Survey of the Netherlands / Ministry of Climate Policy and Green Growth).
+  - **Italy (`italy`) — MASE / UNMIG:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Source: [UNMIG Produzione nazionale di idrocarburi](https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/) and UNMIG spatial registries (`unmig.mase.gov.it`), normalized to canonical units/schemas by `ogprod` (liquids converted from `kg` using standard Energy Institute / BP & IEA factors per ADR 0013).
 

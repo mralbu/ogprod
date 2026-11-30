@@ -27,6 +27,7 @@ DEFAULT_CI_SOURCES: tuple[str, ...] = (
     "colombia",
     "us-gom",
     "guyana",
+    "italy",
 )
 
 

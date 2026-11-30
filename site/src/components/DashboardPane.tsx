@@ -445,6 +445,9 @@ function DashboardFooter({
   meta: SiteMeta;
   activeSourcesMeta: SourceMeta[];
 }) {
+  const methodologyNote =
+    activeSourcesMeta.length === 1 ? activeSourcesMeta[0].methodology_note : null;
+
   return (
     <footer className="space-y-1.5 border-t border-slate-200 pt-3 text-[11px] text-slate-500">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -498,6 +501,11 @@ function DashboardFooter({
           · Built {meta.generated_at.slice(0, 10)}
         </div>
       </div>
+      {methodologyNote && (
+        <p className="text-[11px] leading-relaxed text-slate-500">
+          <span className="font-medium text-slate-600">Note:</span> {methodologyNote}
+        </p>
+      )}
       <p className="text-[10px] leading-relaxed text-slate-400">
         Normalized to calendar-day rates (bbl/d, e3m3/d) and GeoParquet 1.1 (EPSG:4326) by{" "}
         <a

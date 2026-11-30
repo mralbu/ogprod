@@ -72,6 +72,7 @@ export interface SourceMeta {
   latest_gas_e3m3d: number | null;
   available_products: RateColumn[];
   known_gaps: KnownGap[];
+  methodology_note?: string | null;
 }
 
 export interface SiteMeta {

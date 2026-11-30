@@ -114,6 +114,12 @@ complete terms.
   - Attribution: Credit Agencia Nacional de Hidrocarburos (ANH) / `datos.gov.co` and
     Servicio Geológico Colombiano (SGC — Banco de Información Petrolera), normalized to
     calendar-day rates and enriched with ANH sedimentary basins by `ogprod`.
+- **`italy` — MASE / UNMIG:**
+  - Portal: [Produzione nazionale di idrocarburi][it-prod] & [Elenco titoli minerari][it-titoli]
+  - License: [Creative Commons Attribution 4.0 International (CC BY 4.0)][cc-by-4]
+  - Attribution: Credit Ministero dell'Ambiente e della Sicurezza Energetica (MASE — UNMIG),
+    normalized by `ogprod` (liquids converted from mass `kg` using standard Energy Institute / BP
+    & IEA factors per ADR 0013).
 
 [anp-portal]: https://www.gov.br/anp/pt-br/centrais-de-conteudo/dados-abertos/fase-de-desenvolvimento-e-producao
 [br-decree]: https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2016/decreto/d8777.htm
@@ -136,6 +142,8 @@ complete terms.
 [co-geo]: https://geovisor.anh.gov.co/tierras/
 [co-sgc]: https://srvags.sgc.gov.co/arcgis/rest/services/EPIS/EPIS_V2/MapServer/0
 [cc-by-sa-4]: https://creativecommons.org/licenses/by-sa/4.0/
+[it-prod]: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/
+[it-titoli]: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/elenco-dei-titoli-minerari/
 
 ### Modifications Made by `ogprod`
 
@@ -153,7 +161,7 @@ Relative to the raw publisher files, `ogprod` has:
 
 All data is provided **"as is"** without warranty of accuracy or completeness. None of the
 upstream publishers (ANP, Sodir / Norwegian Offshore Directorate, SENER / CNIH, Pemex,
-NSTA, Secretaría de Energía de la Nación, TNO / NLOG, or ANH) endorse, sponsor, or are
+NSTA, Secretaría de Energía de la Nación, TNO / NLOG, ANH, or MASE / UNMIG) endorse, sponsor, or are
 affiliated with `ogprod`. Per Sodir's open-data disclaimer, Norwegian positional data
 accuracy is approximately +/- 0-300 m and shall not be used for navigational purposes.
 
@@ -167,6 +175,7 @@ ogprod ingest uk
 ogprod ingest argentina --year 2026
 ogprod ingest netherlands
 ogprod ingest colombia
+ogprod ingest italy
 ```
 """
 

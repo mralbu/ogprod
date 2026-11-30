@@ -7,6 +7,7 @@ from ogprod.sources import argentina as argentina
 from ogprod.sources import brazil as brazil
 from ogprod.sources import colombia as colombia
 from ogprod.sources import guyana as guyana
+from ogprod.sources import italy as italy
 from ogprod.sources import mexico as mexico
 from ogprod.sources import netherlands as netherlands
 from ogprod.sources import norway as norway
@@ -33,6 +34,7 @@ __all__ = [
     "colombia",
     "get",
     "guyana",
+    "italy",
     "mexico",
     "netherlands",
     "norway",

@@ -342,6 +342,7 @@ class Source(ABC):
     docs_url: str
     licence: str = "Public open data"
     licence_url: str = ""
+    methodology_note: str | None = None
     known_gaps: tuple[KnownGap, ...] = ()
     #: Include geo/wells in Layer-2 tiles (False for high-well-count onshore sources).
     web_wells: bool = True

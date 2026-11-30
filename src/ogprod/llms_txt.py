@@ -172,6 +172,13 @@ def _units_section(sources_list: list[dict[str, Any]]) -> list[str]:
     gaps = _known_gaps_section(sources_list)
     if gaps:
         lines.extend(["", *gaps])
+    notes = [
+        f"- `{src['id']}`: {src['methodology_note']}"
+        for src in sources_list
+        if src.get("methodology_note")
+    ]
+    if notes:
+        lines.extend(["", "### Methodology Notes", "", *notes])
     return lines
 
 
