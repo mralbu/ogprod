@@ -553,7 +553,7 @@ class Mexico(base.Source):
     docs_url = _DOCS_URL
     licence = "Datos Abiertos (Libre Uso MX) — SENER / CNIH (with Pemex data)"
     licence_url = "https://sih-hidrocarburos.energia.gob.mx/"
-    web_wells = False
+    web_wells = True
 
     def discover_production(
         self,
