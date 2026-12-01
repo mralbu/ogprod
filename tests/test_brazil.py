@@ -791,15 +791,24 @@ def test_brazil_geo_reconciles_eco_annexations_wells_and_facilities(tmp_path: Pa
 @given(
     whole=st.integers(min_value=0, max_value=999_999),
     frac=st.integers(min_value=0, max_value=99),
+    milli=st.integers(min_value=0, max_value=999),
 )
-def test_parse_br_number_handles_brazilian_and_iso_decimals(whole: int, frac: int) -> None:
+def test_parse_br_number_handles_brazilian_and_iso_decimals(
+    whole: int, frac: int, milli: int
+) -> None:
     import pandas as pd
 
     expected = whole + frac / 100.0
     br_str = f"{whole:,}".replace(",", ".") + f",{frac:02d}"
     iso_str = f"{whole}.{frac:02d}"
-    parsed = brazil.parse_br_number(pd.Series([br_str, iso_str, f"{whole}.0", "1.900"]))
+    zero_milli = f"0.{milli:03d}"
+    neg_zero_milli = f"-0.{milli:03d}"
+    parsed = brazil.parse_br_number(
+        pd.Series([br_str, iso_str, f"{whole}.0", "1.900", zero_milli, neg_zero_milli])
+    )
     assert parsed.iloc[0] == pytest.approx(expected)
     assert parsed.iloc[1] == pytest.approx(expected)
     assert parsed.iloc[2] == pytest.approx(float(whole))
     assert parsed.iloc[3] == pytest.approx(1900.0)
+    assert parsed.iloc[4] == pytest.approx(milli / 1000.0)
+    assert parsed.iloc[5] == pytest.approx(-milli / 1000.0)

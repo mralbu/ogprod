@@ -534,6 +534,11 @@ def _parse_fields(paths: list[Path]) -> gpd.GeoDataFrame:
     area_by_code: dict[str, float] = {}
     if not joined.empty:
         joined_gdf = gpd.GeoDataFrame(joined, geometry="geometry", crs=blocks.crs)
+        pre_invalid = joined_gdf.geometry.notna() & ~joined_gdf.geometry.is_valid
+        if pre_invalid.any():
+            joined_gdf.loc[pre_invalid, "geometry"] = joined_gdf.loc[
+                pre_invalid, "geometry"
+            ].make_valid()
         dissolved = joined_gdf.dissolve(by="field_code", as_index=False)
         invalid = ~dissolved.geometry.is_valid
         if invalid.any():

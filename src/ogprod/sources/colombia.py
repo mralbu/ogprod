@@ -1024,7 +1024,7 @@ def _fetch_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadResult
     """Prefer rich SGC BIP wellbores; fall back to ANH Geovisor when SGC returns 5xx/blocks CI."""
     try:
         return _fetch_sgc_wells_geojson(http, dest)
-    except httpx2.HTTPError:
+    except httpx2.HTTPError, ValueError:
         return _fetch_anh_wells_geojson(http, dest)
 
 
@@ -1156,6 +1156,7 @@ class Colombia(base.Source):
                 "where": "1=1",
                 "outFields": "NOMBRE,TIPO",
                 "outSR": "4326",
+                "orderByFields": "OBJECTID ASC",
                 "maxAllowableOffset": "0.001",
                 "f": "geojson",
             }
@@ -1177,7 +1178,12 @@ class Colombia(base.Source):
             return [
                 base.download_file(http, oil_url, dest_dir / "colombia_fields_oil.csv"),
                 base.download_file(http, gas_url, dest_dir / "colombia_fields_gas.csv"),
-                base.download_file(http, basins_url, dest_dir / "colombia_basins.geojson"),
+                base.fetch_arcgis_paginated(
+                    http,
+                    basins_url,
+                    dest_dir / "colombia_basins.geojson",
+                    label="Colombia ANH basins",
+                ),
                 base.download_file(http, yac_url, dest_dir / "colombia_yacimientos.geojson"),
             ]
 

@@ -375,8 +375,8 @@ def build_production_table(
     )
 
 
-def _slice_opt(series: pd.Series | None, mask: pd.Series) -> pd.Series | None:
-    return None if series is None else series.loc[mask].reset_index(drop=True)
+def _slice_opt(series: pd.Series | None, mask: Any) -> pd.Series | None:
+    return None if series is None else series.iloc[mask].reset_index(drop=True)
 
 
 def _build_filtered_table(
@@ -397,23 +397,24 @@ def _build_filtered_table(
     environment: pd.Series | None,
     operator: pd.Series | None,
 ) -> pa.Table:
-    if not keep.any():
+    mask = keep.to_numpy(dtype=bool)
+    if not mask.any():
         return schema.empty_production()
     return _assemble_arrow_table(
         source=source,
         entity_type=entity_type,
-        entity_id=entity_id.loc[keep].reset_index(drop=True),
-        entity_name=entity_name.loc[keep].reset_index(drop=True),
-        periods=periods.loc[keep].reset_index(drop=True),
-        rates={k: v.loc[keep].reset_index(drop=True) for k, v in rates.items()},
-        field_id=_slice_opt(field_id, keep),
-        field_name=_slice_opt(field_name, keep),
-        facility_id=_slice_opt(facility_id, keep),
-        facility_name=_slice_opt(facility_name, keep),
-        basin=_slice_opt(basin, keep),
-        region=_slice_opt(region, keep),
-        environment=_slice_opt(environment, keep),
-        operator=_slice_opt(operator, keep),
+        entity_id=entity_id.iloc[mask].reset_index(drop=True),
+        entity_name=entity_name.iloc[mask].reset_index(drop=True),
+        periods=periods.iloc[mask].reset_index(drop=True),
+        rates={k: v.iloc[mask].reset_index(drop=True) for k, v in rates.items()},
+        field_id=_slice_opt(field_id, mask),
+        field_name=_slice_opt(field_name, mask),
+        facility_id=_slice_opt(facility_id, mask),
+        facility_name=_slice_opt(facility_name, mask),
+        basin=_slice_opt(basin, mask),
+        region=_slice_opt(region, mask),
+        environment=_slice_opt(environment, mask),
+        operator=_slice_opt(operator, mask),
     )
 
 

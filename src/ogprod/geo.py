@@ -65,10 +65,15 @@ def _repair_and_reproject(
     if non_null_mask.any():
         invalid_mask = non_null_mask & ~out.geometry.is_valid
         if invalid_mask.any():
-            repaired = out.loc[invalid_mask, "geometry"].make_valid()
-            if kind is GeoKind.FIELDS:
-                repaired = repaired.map(extract_polygonal)
-            out.loc[invalid_mask, "geometry"] = repaired
+            out.loc[invalid_mask, "geometry"] = out.loc[invalid_mask, "geometry"].make_valid()
+        if kind is GeoKind.FIELDS:
+            non_poly_mask = non_null_mask & ~out.geometry.geom_type.isin(
+                {"Polygon", "MultiPolygon"}
+            )
+            if non_poly_mask.any():
+                out.loc[non_poly_mask, "geometry"] = out.loc[non_poly_mask, "geometry"].map(
+                    extract_polygonal
+                )
     return out
 
 

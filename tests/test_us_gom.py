@@ -129,23 +129,42 @@ def test_connector_registered() -> None:
 
 
 def test_discover_production_filters() -> None:
-    transport = httpx2.MockTransport(
-        lambda req: httpx2.Response(200, text=_SAMPLE_OGORA_HTML, request=req)
-    )
+    from datetime import UTC, datetime
+
+    now_yr = datetime.now(tz=UTC).year
+    yr_prev1 = now_yr - 1
+    yr_prev2 = now_yr - 2
+    yr_prev3 = now_yr - 3
+    html = f"""
+    <html><body>
+    <a href="/Production/Files/ogora1947-1979delimit.zip">1947-1979</a>
+    <a href="/Production/Files/ogora1990-1995delimit.zip">1990-1995</a>
+    <a href="/Production/Files/ogora1996delimit.zip">1996</a>
+    <a href="/Production/Files/ogora{yr_prev3}delimit.zip">{yr_prev3}</a>
+    <a href="/Production/Files/ogora{yr_prev2}delimit.zip">{yr_prev2}</a>
+    <a href="/Production/Files/ogora{yr_prev1}delimit.zip">{yr_prev1}</a>
+    <a href="/Production/Files/ogoradelimit.zip">Current</a>
+    </body></html>
+    """
+    transport = httpx2.MockTransport(lambda req: httpx2.Response(200, text=html, request=req))
     conn = sources.get("us-gom")
     with httpx2.Client(transport=transport) as client:
         all_files = conn.discover_production(client=client)
         assert [f.key for f in all_files] == [
             "ogora_1996",
-            "ogora_2023",
-            "ogora_2024",
-            "ogora_2025",
+            f"ogora_{yr_prev3}",
+            f"ogora_{yr_prev2}",
+            f"ogora_{yr_prev1}",
             "ogora_current",
         ]
-        only_2024 = conn.discover_production(client=client, year=2024)
-        assert [f.key for f in only_2024] == ["ogora_2024"]
+        only_prev2 = conn.discover_production(client=client, year=yr_prev2)
+        assert [f.key for f in only_prev2] == [f"ogora_{yr_prev2}"]
         recent_files = conn.discover_production(client=client, recent=True)
-        assert [f.key for f in recent_files] == ["ogora_2024", "ogora_2025", "ogora_current"]
+        assert [f.key for f in recent_files] == [
+            f"ogora_{yr_prev2}",
+            f"ogora_{yr_prev1}",
+            "ogora_current",
+        ]
         assert conn.discover_production(client=client, environment="onshore") == []
 
 
@@ -362,3 +381,30 @@ def test_us_gom_negative_completion_offsets_and_drops_blank_facility_ids(tmp_pat
         archive.writestr("mv_platstruc_structures.txt", plat_csv)
     facs = conn.parse_geo(schema.GeoKind.FACILITIES, [zip_path])
     assert list(facs["facility_id"]) == ["200-1"]
+
+
+def test_us_gom_parse_fields_repairs_invalid_blocks_before_dissolve(tmp_path: Path) -> None:
+    # Bowtie self-intersecting polygon paired with a touching box for the same field.
+    bowtie = shapely.Polygon(
+        [(-89.30, 28.12), (-89.25, 28.17), (-89.25, 28.12), (-89.30, 28.17), (-89.30, 28.12)]
+    )
+    assert not bowtie.is_valid
+    blocks_gdf = gpd.GeoDataFrame(
+        {"AREA_CODE": ["MC", "MC"], "BLOCK_NUMB": ["806", "807"]},
+        geometry=[bowtie, shapely.box(-89.25, 28.12, -89.20, 28.17)],
+        crs="EPSG:4267",
+    )
+    shp_dir = tmp_path / "blk_bad"
+    shp_dir.mkdir()
+    blocks_gdf.to_file(shp_dir / "blk_clip.shp")
+    blocks_zip = tmp_path / "blk_clip.zip"
+    with zipfile.ZipFile(blocks_zip, "w") as zf:
+        for member in shp_dir.iterdir():
+            zf.write(member, arcname=f"blk_clip/{member.name}")
+
+    mast_zip = tmp_path / "mastdata.zip"
+    mast_zip.write_bytes(_zip_bytes("mastdata.txt", _SAMPLE_MASTDATA))
+    fields = sources.get("us-gom").parse_geo(schema.GeoKind.FIELDS, [blocks_zip, mast_zip])
+    mc807 = fields.set_index("field_id").loc["MC807"]
+    assert mc807.geometry.is_valid
+    assert mc807.geometry.geom_type in {"Polygon", "MultiPolygon"}

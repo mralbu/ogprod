@@ -188,3 +188,42 @@ def test_validate_production_day_one_check_with_repeated_periods(
             period=pd.Series(bad_periods),
             rates={"oil_prod": pd.Series([100.0] * n)},
         )
+
+
+def test_validate_geo_rejects_nan_and_empty_geometries() -> None:
+    import geopandas as gpd
+    import shapely
+
+    for bad_geom in (shapely.Point(float("nan"), 10.0), shapely.Point()):
+        cols = {
+            c: [None] for c in schema.GEO_SPECS[schema.GeoKind.WELLS].columns if c != "geometry"
+        }
+        cols["source"] = ["norway"]
+        cols["well_id"] = ["W1"]
+        cols["well_name"] = ["Well 1"]
+        gdf = gpd.GeoDataFrame(cols, geometry=[bad_geom], crs=schema.GEO_CRS)
+        with pytest.raises(schema.SchemaError, match="empty or NaN"):
+            schema.validate_geo(gdf, schema.GeoKind.WELLS)
+
+
+def test_build_production_table_handles_misaligned_series_indices() -> None:
+    from datetime import date
+
+    import pandas as pd
+
+    from ogprod.sources import base
+
+    # Non-default index on sorted/filtered inputs alongside default-indexed Series.
+    table = base.build_production_table(
+        source="guyana",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(["F1", ""], index=[10, 20]),
+        entity_name=pd.Series(["FPSO 1", "Bad"], index=[10, 20]),
+        period=pd.Series([date(2025, 1, 1), date(2025, 2, 1)], index=[10, 20]),
+        rates={"oil_prod": pd.Series([1000.0, 2000.0], index=[0, 1])},
+        field_id=pd.Series(["STABROEK", "STABROEK"], index=[0, 1]),
+    )
+    assert table.num_rows == 1
+    assert table.column("entity_id").to_pylist() == ["F1"]
+    assert table.column("oil_prod").to_pylist() == [1000.0]
+    assert table.column("field_id").to_pylist() == ["STABROEK"]

@@ -346,3 +346,6 @@ def test_audit_store_source_filter_skips_unrelated_corrupt_partitions(tmp_path: 
     assert report.ok
     assert report.sources == ("norway",)
     assert report.findings == ()
+
+    with pytest.raises(ValueError, match="invalid source name"):
+        audit.audit_store(tmp_path, source="../outside", reference_date=date(2026, 10, 1))

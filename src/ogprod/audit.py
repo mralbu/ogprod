@@ -94,7 +94,7 @@ def _month_index(d: date) -> int:
 
 def _discover_store_sources(root: Path, source: str | None) -> list[str]:
     if source is not None:
-        return [source]
+        return [store._validate_source_segment(source)]
     found: set[str] = set()
     prod_root = store.store_dir(root) / "production"
     if prod_root.exists():

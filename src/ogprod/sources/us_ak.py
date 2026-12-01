@@ -77,12 +77,12 @@ _ADNR_ARCGIS_BASE = "https://services1.arcgis.com/7HDiw78fcUiM2BWn/arcgis/rest/s
 _UNITS_GEOJSON_URL = (
     f"{_ADNR_ARCGIS_BASE}/Unit_Boundary_Current_/FeatureServer/0/query"
     "?where=1%3D1&outFields=UnitCode,UnitName,Status,ISProducing,Operator,Region"
-    "&outSR=4326&f=geojson"
+    "&orderByFields=OBJECTID+ASC&outSR=4326&f=geojson"
 )
 _PA_GEOJSON_URL = (
     f"{_ADNR_ARCGIS_BASE}/Participating_Area_Boundary_Current/FeatureServer/0/query"
     "?where=1%3D1&outFields=PACode,PAName,UnitName,Status,Region"
-    "&outSR=4326&f=geojson"
+    "&orderByFields=OBJECTID+ASC&outSR=4326&f=geojson"
 )
 
 _NAD83_CRS = "EPSG:4269"
@@ -500,6 +500,15 @@ def _parse_ngl_table(df: pd.DataFrame) -> pa.Table:
     days = _days_in_period_array(agg["period"])
     field_names = agg["field_id"].map(_format_field_name)
     basin = agg["area_raw"].map(_normalize_basin)
+    environment = pd.Series(
+        [
+            "offshore"
+            if schema.normalize_key(None if pd.isna(area) else str(area)) in _OFFSHORE_AREAS
+            else "onshore"
+            for area in agg["area_raw"]
+        ],
+        dtype="string",
+    )
     return base.build_production_table(
         source="us-ak",
         entity_type=schema.EntityType.FIELD,
@@ -511,6 +520,7 @@ def _parse_ngl_table(df: pd.DataFrame) -> pa.Table:
         field_name=field_names,
         basin=basin,
         region=pd.Series(["Alaska"] * len(agg), dtype="string"),
+        environment=environment,
         operator=agg["operator"],
     )
 
@@ -628,9 +638,8 @@ def _read_wells_dataframe(paths: list[Path]) -> pd.DataFrame:
         if "well" not in lower:
             continue
         members = _extract_xlsx_members(path)
-        for member_name, payload in members.items():
-            if "well" in member_name:
-                return _read_xlsx_bytes(payload, usecols=_WELL_GEO_COLUMNS)
+        if "wells.xlsx" in members:
+            return _read_xlsx_bytes(members["wells.xlsx"], usecols=_WELL_GEO_COLUMNS)
     raise ValueError("us-ak: no wells.zip or wells.xlsx file provided")
 
 
@@ -751,7 +760,7 @@ def _well_field_metadata(wells_path: Path | None) -> pd.DataFrame:
     if wells_path is None:
         return pd.DataFrame()
     members = _extract_xlsx_members(wells_path)
-    payload = next((b for n, b in members.items() if "well" in n), None)
+    payload = members.get("wells.xlsx")
     if payload is None:
         return pd.DataFrame()
     wdf = _read_xlsx_bytes(payload, usecols=["FieldName", "AreaName", "OperatorName", "Offshore"])
@@ -986,9 +995,17 @@ class UsAk(base.Source):
         with base.open_client(client) as http:
             if kind is schema.GeoKind.FIELDS:
                 return [
-                    base.download_file(http, _UNITS_GEOJSON_URL, dest_dir / "adnr_units.geojson"),
-                    base.download_file(
-                        http, _PA_GEOJSON_URL, dest_dir / "adnr_participating_areas.geojson"
+                    base.fetch_arcgis_paginated(
+                        http,
+                        _UNITS_GEOJSON_URL,
+                        dest_dir / "adnr_units.geojson",
+                        label="Alaska ADNR units",
+                    ),
+                    base.fetch_arcgis_paginated(
+                        http,
+                        _PA_GEOJSON_URL,
+                        dest_dir / "adnr_participating_areas.geojson",
+                        label="Alaska ADNR participating areas",
                     ),
                     base.download_file(http, _WELLS_ZIP_URL, dest_dir / "wells.zip"),
                 ]

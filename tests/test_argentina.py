@@ -147,6 +147,12 @@ def test_rejects_foreign_csv_and_bad_options(tmp_path: Path) -> None:
 
 
 def test_discover_production_filters_lookalikes_and_deduplicates_years() -> None:
+    from datetime import UTC, datetime
+
+    now_yr = datetime.now(tz=UTC).year
+    prev_yr = now_yr - 1
+    old_yr = now_yr - 8
+    missing_yr = now_yr - 5
     package_payload = {
         "success": True,
         "result": {
@@ -159,38 +165,39 @@ def test_discover_production_filters_lookalikes_and_deduplicates_years() -> None
                 },
                 {
                     "name": (
-                        "Producción de Pozos de Gas y Petróleo - 2025 (DDJJ abiertas y cerradas)"
+                        f"Producción de Pozos de Gas y Petróleo - {prev_yr} "
+                        "(DDJJ abiertas y cerradas)"
                     ),
                     "format": "CSV",
-                    "created": "2026-01-01T00:00:00",
-                    "url": "https://example.test/2025-ddjj.csv",
+                    "created": f"{now_yr}-01-01T00:00:00",
+                    "url": f"https://example.test/{prev_yr}-ddjj.csv",
                 },
                 {
-                    "name": "Producción de Pozos de Gas y Petróleo \u2013 2025",
+                    "name": f"Producción de Pozos de Gas y Petróleo \u2013 {prev_yr}",
                     "format": "CSV",
-                    "created": "2025-02-05T13:06:10",
-                    "last_modified": "2026-10-03T08:09:01",
-                    "url": "https://example.test/2025-old.csv",
+                    "created": f"{prev_yr}-02-05T13:06:10",
+                    "last_modified": f"{now_yr}-10-03T08:09:01",
+                    "url": f"https://example.test/{prev_yr}-old.csv",
                 },
                 {
-                    "name": "Producción de Pozos de Gas y Petróleo - 2025",
+                    "name": f"Producción de Pozos de Gas y Petróleo - {prev_yr}",
                     "format": "CSV",
-                    "created": "2025-04-29T13:05:22",
-                    "last_modified": "2026-11-24T08:02:38",
-                    "url": "https://example.test/2025-new.csv",
+                    "created": f"{prev_yr}-04-29T13:05:22",
+                    "last_modified": f"{now_yr}-11-24T08:02:38",
+                    "url": f"https://example.test/{prev_yr}-new.csv",
                 },
                 {
-                    "name": "Producción de Pozos de Gas y Petróleo \u2013 2026",
+                    "name": f"Producción de Pozos de Gas y Petróleo \u2013 {now_yr}",
                     "format": "CSV",
-                    "created": "2026-02-03T16:31:04",
-                    "last_modified": "2026-11-23T10:02:03",
-                    "url": "https://example.test/2026.csv",
+                    "created": f"{now_yr}-02-03T16:31:04",
+                    "last_modified": f"{now_yr}-11-23T10:02:03",
+                    "url": f"https://example.test/{now_yr}.csv",
                 },
                 {
-                    "name": "Producción de Pozos de Gas y Petróleo 2018",
+                    "name": f"Producción de Pozos de Gas y Petróleo {old_yr}",
                     "format": "CSV",
-                    "created": "2018-05-03T09:32:51",
-                    "url": "https://example.test/2018.csv",
+                    "created": f"{old_yr}-05-03T09:32:51",
+                    "url": f"https://example.test/{old_yr}.csv",
                 },
             ]
         },
@@ -204,21 +211,21 @@ def test_discover_production_filters_lookalikes_and_deduplicates_years() -> None
     with httpx2.Client(transport=httpx2.MockTransport(handler)) as client:
         all_files = conn.discover_production(client=client)
         assert [(r.year_min, r.url) for r in all_files] == [
-            (2018, "https://example.test/2018.csv"),
-            (2025, "https://example.test/2025-new.csv"),
-            (2026, "https://example.test/2026.csv"),
+            (old_yr, f"https://example.test/{old_yr}.csv"),
+            (prev_yr, f"https://example.test/{prev_yr}-new.csv"),
+            (now_yr, f"https://example.test/{now_yr}.csv"),
         ]
 
-        only_2025 = conn.discover_production(client=client, year=2025)
-        assert len(only_2025) == 1
-        assert only_2025[0].url == "https://example.test/2025-new.csv"
-        assert only_2025[0].key == "capitulo_iv_2025.csv"
+        only_prev = conn.discover_production(client=client, year=prev_yr)
+        assert len(only_prev) == 1
+        assert only_prev[0].url == f"https://example.test/{prev_yr}-new.csv"
+        assert only_prev[0].key == f"capitulo_iv_{prev_yr}.csv"
 
         recent = conn.discover_production(client=client, recent=True)
-        assert [r.year_min for r in recent] == [2025, 2026]
+        assert [r.year_min for r in recent] == [prev_yr, now_yr]
 
-        with pytest.raises(ValueError, match="no Argentina Capítulo IV CSV for 2020"):
-            conn.discover_production(client=client, year=2020)
+        with pytest.raises(ValueError, match=f"no Argentina Capítulo IV CSV for {missing_yr}"):
+            conn.discover_production(client=client, year=missing_yr)
 
 
 def test_parse_geo_fields_csv_and_wells_legacy_listado(tmp_path: Path) -> None:

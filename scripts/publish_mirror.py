@@ -774,9 +774,14 @@ def publish_store(
     operation_classes: tuple[Any, Any] | None = None,
 ) -> PublishResult:
     """Scan local Layer-1 store, verify sanity gates, and atomically commit to Hugging Face."""
+    if prune_legacy and selected_sources is not None:
+        raise ValueError(
+            "--prune-legacy cannot be combined with selected_sources; "
+            "pruning requires a full-store publish"
+        )
     target_repo = mirror.resolve_mirror(repo_id)
     store_root = store.store_dir(data_dir)
-    src_filter = set(selected_sources) if selected_sources else None
+    src_filter = set(selected_sources) if selected_sources is not None else None
     local_sources = scan_local_store(store_root, source_filter=src_filter)
     hf_api, add_cls, delete_cls = _resolve_hf_client(api, operation_classes)
 

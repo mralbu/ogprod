@@ -452,3 +452,79 @@ def test_mirror_rejects_cross_source_overwrite_and_oversized_stream(tmp_path: Pa
             expected_bytes=4,
             expected_sha256="0" * 64,
         )
+
+
+def test_mirror_hardening_url_year_scope_malformed_and_null_env(tmp_path: Path) -> None:
+    for bad_repo in ("owner/repo?x=1", "owner/repo#frag", "owner /repo"):
+        with pytest.raises(mirror.MirrorError, match="invalid mirror repository"):
+            mirror.mirror_base_url(bad_repo)
+    for bad_rev in ("main?x=1", "main#frag", "v1/../main"):
+        with pytest.raises(mirror.MirrorError, match="invalid mirror revision"):
+            mirror.mirror_base_url("mralbu/ogprod", revision=bad_rev)
+
+    # Mismatched year inside same source must be rejected.
+    wrong_year_manifest = {
+        "schema_version": 2,
+        "sources": {
+            "brazil": {
+                "production": {
+                    "2025": {
+                        "path": "production/source=brazil/year=2024/data.parquet",
+                        "bytes": 4,
+                        "sha256": "0" * 64,
+                    }
+                },
+                "geo": {},
+            }
+        },
+    }
+    client = httpx2.Client(
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=wrong_year_manifest))
+    )
+    with pytest.raises(mirror.MirrorError, match="year 2025"):
+        mirror.sync_source("brazil", tmp_path / "store", mirror="https://m.test", client=client)
+
+    # Malformed year key or missing fields must raise MirrorError (not raw ValueError/KeyError).
+    bad_year_manifest = {
+        "schema_version": 2,
+        "sources": {"brazil": {"production": {"not-a-year": {}}, "geo": {}}},
+    }
+    bad_client = httpx2.Client(
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=bad_year_manifest))
+    )
+    with pytest.raises(mirror.MirrorError, match="invalid production year"):
+        mirror.sync_source("brazil", tmp_path / "store", mirror="https://m.test", client=bad_client)
+
+    missing_fields_manifest = {
+        "schema_version": 2,
+        "sources": {"brazil": {"production": {"2025": {"path": "x"}}, "geo": {}}},
+    }
+    missing_client = httpx2.Client(
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=missing_fields_manifest))
+    )
+    with pytest.raises(mirror.MirrorError, match="malformed manifest entry"):
+        mirror.sync_source(
+            "brazil", tmp_path / "store", mirror="https://m.test", client=missing_client
+        )
+
+    # Null-environment partitions must still populate by_environment['unspecified'] so
+    # zero_hydrocarbon_months cannot bypass the publish sanity gate.
+    table = base.build_production_table(
+        source="norway",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(["F1", "F1"]),
+        entity_name=pd.Series(["Field 1", "Field 1"]),
+        period=pd.Series([date(2025, 1, 1), date(2025, 2, 1)]),
+        rates={"oil_prod": pd.Series([1000.0, 0.0]), "gas_prod": pd.Series([0.0, 0.0])},
+    )
+    part_path = tmp_path / "data.parquet"
+    pq.write_table(table, part_path)
+    stats = mirror.compute_partition_stats(
+        part_path, "production/source=norway/year=2025/data.parquet"
+    )
+    assert stats["by_environment"]["unspecified"]["zero_hydrocarbon_months"] == 1
+    issues = mirror.check_sanity_gate(
+        {"norway": {"production": {"2025": stats}, "geo": {}}},
+        remote_manifest=None,
+    )
+    assert any("zero oil and gas" in msg for msg in issues)

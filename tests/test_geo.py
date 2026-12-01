@@ -154,3 +154,16 @@ def test_prepare_geo_extracts_polygonal_parts_from_make_valid_collection() -> No
     assert len(prepared) == 1
     assert prepared.geometry.iloc[0].geom_type in {"Polygon", "MultiPolygon"}
     assert prepared.geometry.iloc[0].is_valid
+
+    # Pre-repaired valid GeometryCollection (from a connector calling make_valid() beforehand)
+    # must also be reduced to polygonal parts before validate_geo().
+    pre_valid_gc = shapely.make_valid(spiky)
+    assert pre_valid_gc.is_valid
+    gdf_pre = gpd.GeoDataFrame(
+        {"source": ["mexico"], "field_id": ["F2"], "field_name": ["Field 2"]},
+        geometry=[pre_valid_gc],
+        crs="EPSG:4326",
+    )
+    prepared_pre = geo.prepare_geo(gdf_pre, schema.GeoKind.FIELDS)
+    assert prepared_pre.geometry.iloc[0].geom_type in {"Polygon", "MultiPolygon"}
+    assert prepared_pre.geometry.iloc[0].is_valid

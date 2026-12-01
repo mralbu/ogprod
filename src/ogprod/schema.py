@@ -321,6 +321,12 @@ def _check_geo_keys_and_geometries(gdf: gpd.GeoDataFrame, spec: GeoTableSpec) ->
             f"got {sorted(bad_geoms)}"
         )
     bounds = non_null.bounds
+    non_finite = bounds.isna().any(axis=1)
+    if non_finite.any():
+        bad_ids = gdf.loc[non_null.index[non_finite], spec.id_column].astype(str).head(5).tolist()
+        raise SchemaError(
+            f"{spec.kind.value} geometry contains empty or NaN coordinates: {bad_ids}"
+        )
     out_of_range = (
         (bounds["minx"] < -180.0)
         | (bounds["maxx"] > 180.0)

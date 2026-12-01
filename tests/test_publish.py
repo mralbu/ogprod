@@ -597,3 +597,52 @@ def test_publish_mirror_parse_source_filter_empty_store_and_main(
 
     assert publish_mirror.main(["--card-only", "--repo", "mralbu/ogprod"]) == 0
     assert captured_card[0]["repo_id"] == "mralbu/ogprod"
+
+
+def test_prune_legacy_guards_in_publish_and_ci_refresh(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="cannot be combined with selected_sources"):
+        publish_mirror.publish_store(
+            data_dir=tmp_path,
+            repo_id="mralbu/ogprod",
+            selected_sources=["norway"],
+            prune_legacy=True,
+            api=FakeHfApi(tmp_dir=tmp_path),
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+
+    with pytest.raises(ValueError, match="requires --full-history"):
+        ci_refresh.run_refresh(
+            list(ci_refresh.sources.available()),
+            data_dir=tmp_path,
+            recent=True,
+            prune_legacy=True,
+        )
+
+    with pytest.raises(ValueError, match="requires all registered sources"):
+        ci_refresh.run_refresh(
+            ["norway"],
+            data_dir=tmp_path,
+            recent=False,
+            prune_legacy=True,
+        )
+
+    class FailingOneStore(Store):
+        def ingest(self, source: str, **kwargs: Any) -> Any:
+            del kwargs
+            if source == "brazil":
+                raise RuntimeError("brazil portal blocked")
+            return type(
+                "Summary",
+                (),
+                {"production_rows": 5, "partitions": (tmp_path / "p.parquet",), "geo_counts": {}},
+            )()
+
+    with pytest.raises(ValueError, match="refusing to publish with --prune-legacy"):
+        ci_refresh.run_refresh(
+            list(ci_refresh.sources.available()),
+            data_dir=tmp_path,
+            recent=False,
+            prune_legacy=True,
+            db=FailingOneStore(tmp_path),
+            publish_fn=lambda **_: pytest.fail("publish_fn must not be called when a source fails"),
+        )

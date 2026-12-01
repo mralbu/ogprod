@@ -287,7 +287,7 @@ def _norm_header(name: str) -> str:
     return re.sub(r"\s+", " ", ascii_text).strip().lower()
 
 
-_BR_THOUSANDS_INT_RE = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+$")
+_BR_THOUSANDS_INT_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:\.\d{3})+$")
 
 
 def _clean_br_number_str(val: object) -> str | None:

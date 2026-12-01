@@ -815,3 +815,69 @@ def test_end_to_end_ingest_audit_and_export_web(tmp_path: Path) -> None:
 
     llms_text = (out_dir / "llms.txt").read_text(encoding="utf-8")
     assert "`us-ak`" in llms_text
+
+
+def test_us_ak_ngl_environment_exact_wells_member_and_arcgis_pagination(tmp_path: Path) -> None:
+    # 1. NGL rows must carry derived onshore/offshore environment (never NULL).
+    ngl_zip = _make_zip_bytes({"naturalgasliquid.xlsx": _sample_ngl_xlsx()})
+    ngl_path = tmp_path / "naturalgasliquid.zip"
+    ngl_path.write_bytes(ngl_zip)
+    ngl_df = us_ak.parse_production(ngl_path).to_pandas()
+    assert not ngl_df.empty
+    assert ngl_df["environment"].notna().all()
+    assert set(ngl_df["environment"]) == {"onshore"}
+
+    # 2. Multi-table archive (wellinjection.xlsx before wells.xlsx) must pick exact wells.xlsx.
+    multi_zip = tmp_path / "wells_bundle.zip"
+    multi_zip.write_bytes(
+        _make_zip_bytes(
+            {
+                "wellinjection.xlsx": _sample_inj_xlsx(),
+                "wells.xlsx": _sample_wells_xlsx(),
+            }
+        )
+    )
+    wells_gdf = sources.get("us-ak").parse_geo(schema.GeoKind.WELLS, [multi_zip])
+    assert len(wells_gdf) == 5
+
+    # 3. ADNR fields fetch must paginate when exceededTransferLimit is true.
+    unit_pages = json.loads(_sample_units_geojson())["features"]
+    pa_payload = json.loads(_sample_pa_geojson())
+    wells_bytes = _make_zip_bytes({"wells.xlsx": _sample_wells_xlsx()})
+    seen_offsets: list[str] = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        url = str(req.url)
+        if "Unit_Boundary_Current_" in url:
+            if "resultOffset=0" in url:
+                seen_offsets.append("0")
+                return httpx2.Response(
+                    200,
+                    json={
+                        "type": "FeatureCollection",
+                        "exceededTransferLimit": True,
+                        "features": unit_pages[:1],
+                    },
+                    request=req,
+                )
+            seen_offsets.append("1")
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "exceededTransferLimit": False,
+                    "features": unit_pages[1:],
+                },
+                request=req,
+            )
+        if "Participating_Area_Boundary_Current" in url:
+            return httpx2.Response(200, json=pa_payload, request=req)
+        if url.endswith("wells.zip"):
+            return httpx2.Response(200, content=wells_bytes, request=req)
+        raise AssertionError(f"unexpected URL: {url}")
+
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as client:
+        downloads = sources.get("us-ak").fetch_geo(schema.GeoKind.FIELDS, tmp_path, client=client)
+    assert seen_offsets == ["0", "1"]
+    units_merged = json.loads(downloads[0].path.read_text(encoding="utf-8"))
+    assert len(units_merged["features"]) == len(unit_pages)

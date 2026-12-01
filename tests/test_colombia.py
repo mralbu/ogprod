@@ -733,3 +733,75 @@ def test_colombia_arcgis_200_error_falls_back_to_anh_and_splits_on_limit(tmp_pat
     dl_split = colombia._fetch_sgc_wells_geojson(split_client, tmp_path / "split.geojson")
     split_feats = json.loads(dl_split.path.read_text(encoding="utf-8"))["features"]
     assert [f["properties"]["OBJECTID"] for f in split_feats] == [1, 2]
+
+
+def test_colombia_sgc_html_fallback_and_basins_pagination(tmp_path: Path) -> None:
+    def html_sgc_handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if "srvags.sgc.gov.co" in url:
+            return httpx2.Response(200, text="<html><body>WAF maintenance</body></html>")
+        if "ANH_InsGDB/MapServer/1/query" in url:
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {"UWI": "ANH-FALLBACK", "WELL_NAME": "POZO FB"},
+                            "geometry": {"type": "Point", "coordinates": [-71.5, 3.8]},
+                        }
+                    ],
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(html_sgc_handler))
+    dl = colombia._fetch_wells_geojson(client, tmp_path / "wells_fb.geojson")
+    payload = json.loads(dl.path.read_text(encoding="utf-8"))
+    assert [f["properties"]["UWI"] for f in payload["features"]] == ["ANH-FALLBACK"]
+
+    basin_offsets: list[str] = []
+
+    def fields_handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if colombia._BASINS_QUERY_URL in url:
+            if "resultOffset=0" in url:
+                basin_offsets.append("0")
+                return httpx2.Response(
+                    200,
+                    json={
+                        "type": "FeatureCollection",
+                        "exceededTransferLimit": True,
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "properties": {"NOMBRE": "LLANOS"},
+                                "geometry": None,
+                            }
+                        ],
+                    },
+                )
+            basin_offsets.append("1")
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "exceededTransferLimit": False,
+                    "features": [
+                        {"type": "Feature", "properties": {"NOMBRE": "GUAJIRA"}, "geometry": None}
+                    ],
+                },
+            )
+        if "Yacimientos" in url:
+            return httpx2.Response(200, json={"type": "FeatureCollection", "features": []})
+        return httpx2.Response(
+            200, text="campo,departamento,operadora,longitud,latitud,last_year\n"
+        )
+
+    fields_client = httpx2.Client(transport=httpx2.MockTransport(fields_handler))
+    downloads = colombia.Colombia().fetch_geo(schema.GeoKind.FIELDS, tmp_path, client=fields_client)
+    assert basin_offsets == ["0", "1"]
+    basins_file = next(d.path for d in downloads if d.path.name == "colombia_basins.geojson")
+    basins_data = json.loads(basins_file.read_text(encoding="utf-8"))
+    assert [f["properties"]["NOMBRE"] for f in basins_data["features"]] == ["LLANOS", "GUAJIRA"]

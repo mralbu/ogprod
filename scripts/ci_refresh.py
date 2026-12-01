@@ -73,6 +73,17 @@ def _log_source_audit(db: store.Store, source: str) -> None:
         )
 
 
+def _validate_prune_legacy(selected_sources: list[str], *, recent: bool) -> None:
+    if recent:
+        raise ValueError("--prune-legacy requires --full-history (cannot prune on a --recent run)")
+    missing = sorted(set(sources.available()) - set(selected_sources))
+    if missing:
+        raise ValueError(
+            "--prune-legacy requires all registered sources so untouched sources are not "
+            f"deleted from the mirror (missing: {', '.join(missing)})"
+        )
+
+
 def _publish_with_sanity_isolation(
     publisher: Any,
     *,
@@ -87,11 +98,16 @@ def _publish_with_sanity_isolation(
     tag: str | None,
 ) -> publish_mirror.PublishResult | None:
     while succeeded:
+        if prune_legacy and failed:
+            raise ValueError(
+                "refusing to publish with --prune-legacy because source(s) failed: "
+                + ", ".join(sorted(failed))
+            )
         try:
             return publisher(
                 data_dir=data_dir,
                 repo_id=repo_id,
-                selected_sources=list(succeeded),
+                selected_sources=None if prune_legacy else list(succeeded),
                 dry_run=dry_run,
                 force=force,
                 prune_legacy=prune_legacy,
@@ -126,6 +142,8 @@ def run_refresh(
     publish_fn: Any = None,
 ) -> RefreshOutcome:
     """Ingest each source with fault isolation, then publish healthy sources."""
+    if prune_legacy:
+        _validate_prune_legacy(selected_sources, recent=recent)
     target_db = db if db is not None else store.Store(data_dir)
     publisher = publish_fn if publish_fn is not None else publish_mirror.publish_store
 

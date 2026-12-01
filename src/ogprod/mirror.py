@@ -73,11 +73,12 @@ def mirror_base_url(mirror: str | None = None, *, revision: str = "main") -> str
     if resolved.startswith(("https://", "http://")):
         return resolved.rstrip("/")
     parts = [p for p in resolved.split("/") if p]
-    if len(parts) != 2 or any(p in {".", ".."} or "\\" in p for p in parts):
+    bad_chars = ("\\", "?", "#", " ", "\t", "\n", "\r")
+    if len(parts) != 2 or any(p in {".", ".."} or any(ch in p for ch in bad_chars) for p in parts):
         raise MirrorError(
             f"invalid mirror repository {resolved!r}; expected 'owner/repo' or an HTTP(S) URL"
         )
-    if not revision or any(ch in revision for ch in ("..", "\\", " ", "\n", "\r")):
+    if not revision or ".." in revision or any(ch in revision for ch in bad_chars):
         raise MirrorError(f"invalid mirror revision: {revision!r}")
     return f"{_HF_DATASETS_BASE}/{parts[0]}/{parts[1]}/resolve/{revision}"
 
@@ -249,7 +250,15 @@ def _select_production_entries(
     *,
     source: str,
 ) -> list[tuple[int, dict[str, Any]]]:
-    available = {int(k): v for k, v in prod_map.items()}
+    if not isinstance(prod_map, dict):
+        raise MirrorError(f"source {source!r} manifest production section must be a JSON object")
+    available: dict[int, dict[str, Any]] = {}
+    for k, v in prod_map.items():
+        try:
+            yr = int(k)
+        except (TypeError, ValueError) as err:
+            raise MirrorError(f"invalid production year key {k!r} for source {source!r}") from err
+        available[yr] = v
     if years is None:
         return sorted(available.items())
     missing = [y for y in years if y not in available]
@@ -265,14 +274,22 @@ def _check_entry_source_scope(
     rel: PurePosixPath,
     *,
     expected_source: str,
+    expected_year: int | None = None,
     expected_kind: str | None = None,
 ) -> None:
     parts = rel.parts
     if expected_kind is None:
-        if len(parts) < 3 or parts[0] != "production" or parts[1] != f"source={expected_source}":
+        if (
+            len(parts) != 4
+            or parts[0] != "production"
+            or parts[1] != f"source={expected_source}"
+            or (expected_year is not None and parts[2] != f"year={expected_year}")
+            or parts[3] != "data.parquet"
+        ):
             raise MirrorError(
                 f"production mirror path {rel.as_posix()!r} does not match "
                 f"source {expected_source!r}"
+                + (f" year {expected_year}" if expected_year is not None else "")
             )
     else:
         if (
@@ -287,6 +304,18 @@ def _check_entry_source_scope(
             )
 
 
+def _extract_entry_fields(entry: Any, *, source: str) -> tuple[str, int, str]:
+    if not isinstance(entry, dict):
+        raise MirrorError(f"malformed manifest entry for source {source!r}: expected object")
+    try:
+        rel_path = str(entry["path"])
+        expected_bytes = int(entry["bytes"])
+        expected_sha = str(entry["sha256"])
+    except (KeyError, TypeError, ValueError) as err:
+        raise MirrorError(f"malformed manifest entry for source {source!r}: {err}") from err
+    return rel_path, expected_bytes, expected_sha
+
+
 def _sync_entry(
     http: httpx2.Client,
     entry: dict[str, Any],
@@ -296,13 +325,18 @@ def _sync_entry(
     mirror: str,
     revision: str,
     refresh: bool,
+    expected_year: int | None = None,
     geo_kind: str | None = None,
 ) -> tuple[Path, bool]:
-    rel = validate_rel_path(str(entry["path"]), store_root=store_root, allow_manifest=False)
-    _check_entry_source_scope(rel, expected_source=source, expected_kind=geo_kind)
+    rel_path, expected_bytes, expected_sha = _extract_entry_fields(entry, source=source)
+    rel = validate_rel_path(rel_path, store_root=store_root, allow_manifest=False)
+    _check_entry_source_scope(
+        rel,
+        expected_source=source,
+        expected_year=expected_year,
+        expected_kind=geo_kind,
+    )
     dest = store_root / rel
-    expected_bytes = int(entry["bytes"])
-    expected_sha = str(entry["sha256"])
     if not refresh and _is_local_unchanged(dest, expected_bytes, expected_sha):
         return dest, False
     url = mirror_file_url(rel.as_posix(), mirror=mirror, revision=revision)
@@ -388,7 +422,7 @@ def sync_source(
         skipped = 0
         prod_rows = 0
         partitions: list[Path] = []
-        for _, entry in selected:
+        for yr, entry in selected:
             dest, did_download = _sync_entry(
                 http,
                 entry,
@@ -397,6 +431,7 @@ def sync_source(
                 mirror=resolved,
                 revision=revision,
                 refresh=refresh,
+                expected_year=yr,
             )
             if did_download:
                 downloaded += 1
@@ -441,9 +476,7 @@ def _compute_env_stats(table: pa.Table) -> dict[str, dict[str, Any]]:
         return {}
     cols = ["environment", "period", "oil_prod", "gas_prod"]
     frame = table.select([c for c in cols if c in table.column_names]).to_pandas()
-    frame = frame.loc[frame["environment"].notna()]
-    if frame.empty:
-        return {}
+    frame["environment"] = frame["environment"].astype("string").fillna("unspecified")
     by_env: dict[str, dict[str, Any]] = {}
     for env_val, grp in frame.groupby("environment", sort=True):
         env_key = str(env_val)
