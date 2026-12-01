@@ -33,6 +33,7 @@ Geospatial tables are stored as Hilbert-sorted **GeoParquet 1.1** (`EPSG:4326`, 
 | `argentina` | Argentina (`AR`) | Secretaría de Energía (2006–present) | Field rollup (default; oil, gas, water + water/gas/CO₂ inj) + local well parser | Fields (Yacimientos), wells (Capítulo IV) |
 | `netherlands` | Netherlands (`NL`) | NLOG / TNO (2003–present) | Well (oil, cond, gas, water + water/gas inj) | Fields, facilities/platforms, wells |
 | `colombia` | Colombia (`CO`) | ANH / `datos.gov.co` + SGC BIP (2014–present) | Field (oil, gas) | Fields (RUTY polygons + ANH sedimentary basins), wells (SGC BIP) |
+| `us-gom` | US (GoM) (`US`) | BSEE / BOEM OGOR-A (1996–present) | Well (oil, gas, water) | Fields (BOEM block-dissolved polygons), platforms/structures, boreholes |
 | `guyana` | Guyana (`GY`) | Ministry of Natural Resources PMP (2019–present) | Per-FPSO oil + Stabroek block gas/water & injection | Fields (7 Stabroek PPL Annex A ringfences), FPSOs (5 active hubs with capacities) |
 | `italy` | Italy (`IT`) | MASE / UNMIG (2004–present) | Concession (oil, cond, LPG, gas; liquids converted from `kg` per ADR 0013) | Concessions (hydrocarbon + storage), platforms & onshore plants, productive wells |
 | `us-ak` | US (AK) (`US`) | AOGCC / ADNR (1919–present) | Well (oil, gross gas, water + water/gas inj) + field NGL | Fields (ADNR Unit & Participating Area polygons), wells (AOGCC Data Miner) |
@@ -50,6 +51,8 @@ uv run ogprod ingest uk --data-dir ./data
 uv run ogprod ingest argentina --year 2025 --year 2026 --data-dir ./data
 uv run ogprod ingest netherlands --data-dir ./data
 uv run ogprod ingest colombia --data-dir ./data
+uv run ogprod ingest us-gom --year 2025 --year 2026 --data-dir ./data
+uv run ogprod ingest guyana --data-dir ./data
 uv run ogprod ingest italy --data-dir ./data
 uv run ogprod ingest us-ak --data-dir ./data
 uv run ogprod coverage --data-dir ./data
@@ -69,6 +72,8 @@ db.ingest("uk")
 db.ingest("argentina", year=[2025, 2026])
 db.ingest("netherlands")
 db.ingest("colombia")
+db.ingest("us-gom", year=[2025, 2026])
+db.ingest("guyana")
 db.ingest("italy")
 db.ingest("us-ak")
 
@@ -87,7 +92,7 @@ uv run ogprod export-web --sync-mirror --out-dir site/public/data --data-dir ./d
 npm --prefix site ci && npm --prefix site run dev
 ```
 
-See [docs/data-architecture.md](docs/data-architecture.md) for the full storage layout, built-in source plan (Brazil ANP, Norway Sodir, Mexico SENER/CNH, UK NSTA, Argentina Secretaría de Energía, Netherlands NLOG, Colombia ANH), and static web export contract, and [docs/data-sources.md](docs/data-sources.md) for the researched global survey of candidate countries and regulators.
+See [docs/data-architecture.md](docs/data-architecture.md) for the full storage layout, all 11 built-in source connectors, and the static web export contract, and [docs/data-sources.md](docs/data-sources.md) for the researched global survey of candidate countries and regulators.
 
 ## Development
 
@@ -109,6 +114,9 @@ just complexity  # radon
   - **United Kingdom (`uk`) — NSTA:** [NSTA User Agreement](https://www.nstauthority.co.uk/site-tools/access-to-information/) (non-commercial reuse). Contains information provided by the North Sea Transition Authority and/or other third parties ([NSTA Production Data](https://www.nstauthority.co.uk/data-and-insights/data/themes/production/) & [NSTA Open Data Hub](https://open-data-ukcs-transition.hub.arcgis.com/)).
   - **Argentina (`argentina`) — Secretaría de Energía:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Source: [Producción de petróleo y gas por pozo — Capítulo IV](https://datos.gob.ar/dataset/energia-produccion-petroleo-gas-por-pozo-capitulo-iv) and [Yacimientos](https://datos.gob.ar/dataset/energia-produccion-hidrocarburos---yacimientos) (`datos.gob.ar` / Secretaría de Energía de la Nación), normalized and aggregated to field level by `ogprod`.
   - **Netherlands (`netherlands`) — NLOG (TNO):** [NLOG Disclaimer](https://www.nlog.nl/en/disclaimer) (free reuse and redistribution with attribution). Source: [NLOG Production & Injection Data](https://www.nlog.nl/en/production-and-injection-data) and [GDN GeoServices OGC WFS](https://www.nlog.nl/en/files-interactive-map) (TNO – Geological Survey of the Netherlands / Ministry of Climate Policy and Green Growth).
+  - **Colombia (`colombia`) — ANH & SGC (BIP):** [Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/). Source: [ANH / `datos.gov.co`](https://www.datos.gov.co/Minas-y-Energ-a/Produccion-Fiscalizada-Crudo-Consolidada/fdvb-hsrf), [ANH Geovisor](https://geovisor.anh.gov.co/tierras/), and Servicio Geológico Colombiano (SGC — Banco de Información Petrolera).
+  - **USA — Federal Offshore Gulf of Mexico (`us-gom`) — BSEE / BOEM:** US Federal Government Public Domain ([17 U.S.C. § 105](https://www.data.bsee.gov/Main/OGOR-A.aspx)). Source: [BSEE OGOR-A Production Data](https://www.data.bsee.gov/Main/OGOR-A.aspx) and [BOEM Mapping & Data](https://www.boem.gov/oil-gas-energy/mapping-and-data).
+  - **Guyana (`guyana`) — Ministry of Natural Resources (PMP):** Public government open data published via the [Petroleum Management Programme](https://petroleum.gov.gy/production-data) (`petroleum.gov.gy`), paired with Stabroek Petroleum Production Licence (PPL) Annex A coordinates.
   - **Italy (`italy`) — MASE / UNMIG:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Source: [UNMIG Produzione nazionale di idrocarburi](https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/) and UNMIG spatial registries (`unmig.mase.gov.it`), normalized to canonical units/schemas by `ogprod` (liquids converted from `kg` using standard Energy Institute / BP & IEA factors per ADR 0013).
   - **USA — Alaska (`us-ak`) — AOGCC / ADNR:** State of Alaska Public Records. Source: [Alaska Oil and Gas Conservation Commission (AOGCC) Data Miner](https://www.commerce.alaska.gov/web/aogcc/data.aspx) (`aogcccdnstorage.blob.core.windows.net/dataminerzip/`) and [Alaska DNR Division of Oil & Gas GIS](https://dog.dnr.alaska.gov/Information/MapsAndGis).
 

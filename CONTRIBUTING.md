@@ -68,9 +68,11 @@ directory and installs the fish completions into `~/.config/fish/completions`.
 
 | Path | Contents |
 |---|---|
-| `src/ogprod/core.py` | Core logic (pure functions, no I/O) |
+| `src/ogprod/{schema,units,geo,store,mirror,audit,export_web,llms_txt}.py` | Core schemas, conversions, GeoParquet store, mirror sync, audit, and Layer-2 web export |
+| `src/ogprod/sources/` | Registered country/regulator connectors (`base.py` + per-source modules) |
 | `src/ogprod/cli.py` | Commands (click), including `completion` and `skill` |
 | `src/ogprod/SKILL.md` | Agent skill printed by `ogprod skill`; keep it in sync with the CLI |
+| `site/` | Static web explorer (React, Vite, MapLibre GL JS, ECharts, lazy DuckDB-WASM) |
 | `tests/` | pytest tests, with Hypothesis for property-based tests |
 
 ## The agent skill

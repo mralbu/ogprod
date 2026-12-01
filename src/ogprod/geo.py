@@ -32,7 +32,7 @@ def _cast_geo_columns(gdf: gpd.GeoDataFrame, kind: GeoKind) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(out[list(spec.columns)], geometry="geometry", crs=out.crs)
 
 
-def _extract_polygonal(geom: shapely.Geometry) -> shapely.Geometry | None:
+def extract_polygonal(geom: shapely.Geometry) -> shapely.Geometry | None:
     """Extract only Polygon/MultiPolygon components after make_valid()."""
     if geom.geom_type in {"Polygon", "MultiPolygon"}:
         return geom
@@ -67,7 +67,7 @@ def _repair_and_reproject(
         if invalid_mask.any():
             repaired = out.loc[invalid_mask, "geometry"].make_valid()
             if kind is GeoKind.FIELDS:
-                repaired = repaired.map(_extract_polygonal)
+                repaired = repaired.map(extract_polygonal)
             out.loc[invalid_mask, "geometry"] = repaired
     return out
 

@@ -24,7 +24,7 @@ list every option.
 | `sql QUERY [--data-dir DIR]` | Run a DuckDB SQL query over `production`, `fields`, `facilities`, and `wells` |
 | `export-web [OPTIONS]` | Export Layer-2 static web visualization artifacts (`meta.json`, `llms.txt`, `rollups/`, `search/index.json`, `tiles/ogprod.pmtiles`). Supports `--data-dir`, `--out-dir`, `--sync-mirror`, `--mirror`, `--revision`, `--skip-tiles`, `--site-url` |
 | `completion SHELL` | Print the completion script for bash, zsh or fish |
-| `skill [--install]` | Print this file, or install it as an agent skill |
+| `skill [--install] [--skills-dir DIR]` | Print this file, or install it as an agent skill |
 
 ## Units
 

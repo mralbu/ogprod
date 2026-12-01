@@ -15,7 +15,7 @@ Use `uv add PKG` / `uv add --dev PKG` to add dependencies; never edit `uv.lock` 
 ## Conventions
 
 - Source in `src/ogprod/`, tests in `tests/`, Python 3.14+.
-- Keep logic in pure functions (`core.py` and friends); `cli.py` only parses
+- Keep logic in pure functions (`schema.py`, `units.py`, `geo.py`, `store.py`, `export_web.py`, and source parsers); `cli.py` only parses
   arguments and prints.
 - ruff enforces bandit's security rules and a McCabe complexity of at most 10 per function:
   split a function that exceeds it instead of adding `noqa` or raising the limit.

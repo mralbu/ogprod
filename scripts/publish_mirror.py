@@ -114,6 +114,15 @@ complete terms.
   - Attribution: Credit Agencia Nacional de Hidrocarburos (ANH) / `datos.gov.co` and
     Servicio Geológico Colombiano (SGC — Banco de Información Petrolera), normalized to
     calendar-day rates and enriched with ANH sedimentary basins by `ogprod`.
+- **`us-gom` — BSEE / BOEM (USA Federal Offshore Gulf of Mexico):**
+  - Portal: [BSEE OGOR-A Production Data][gom-prod] & [BOEM Mapping & Data][gom-geo]
+  - Terms: US Federal Government Public Domain (17 U.S.C. § 105)
+  - Attribution: Credit Bureau of Safety and Environmental Enforcement (BSEE) and Bureau of
+    Ocean Energy Management (BOEM).
+- **`guyana` — Ministry of Natural Resources (PMP):**
+  - Portal: [Petroleum Management Programme Production Data][gy-prod]
+  - Terms: Public open government data published by Guyana Ministry of Natural Resources
+  - Attribution: Credit Guyana Ministry of Natural Resources (Petroleum Management Programme).
 - **`italy` — MASE / UNMIG:**
   - Portal: [Produzione nazionale di idrocarburi][it-prod] & [Elenco titoli minerari][it-titoli]
   - License: [Creative Commons Attribution 4.0 International (CC BY 4.0)][cc-by-4]
@@ -147,6 +156,9 @@ complete terms.
 [co-geo]: https://geovisor.anh.gov.co/tierras/
 [co-sgc]: https://srvags.sgc.gov.co/arcgis/rest/services/EPIS/EPIS_V2/MapServer/0
 [cc-by-sa-4]: https://creativecommons.org/licenses/by-sa/4.0/
+[gom-prod]: https://www.data.bsee.gov/Main/OGOR-A.aspx
+[gom-geo]: https://www.boem.gov/oil-gas-energy/mapping-and-data
+[gy-prod]: https://petroleum.gov.gy/production-data
 [it-prod]: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/
 [it-titoli]: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/elenco-dei-titoli-minerari/
 [ak-prod]: https://www.commerce.alaska.gov/web/aogcc/data.aspx
@@ -168,10 +180,10 @@ Relative to the raw publisher files, `ogprod` has:
 
 All data is provided **"as is"** without warranty of accuracy or completeness. None of the
 upstream publishers (ANP, Sodir / Norwegian Offshore Directorate, SENER / CNIH, Pemex,
-NSTA, Secretaría de Energía de la Nación, TNO / NLOG, ANH, MASE / UNMIG, or AOGCC / ADNR)
-endorse, sponsor, or are affiliated with `ogprod`. Per Sodir's open-data disclaimer, Norwegian
-positional data accuracy is approximately +/- 0-300 m and shall not be used for navigational
-purposes.
+NSTA, Secretaría de Energía de la Nación, TNO / NLOG, ANH, BSEE / BOEM, Guyana Ministry
+of Natural Resources, MASE / UNMIG, or AOGCC / ADNR) endorse, sponsor, or are affiliated
+with `ogprod`. Per Sodir's open-data disclaimer, Norwegian positional data accuracy is
+approximately +/- 0-300 m and shall not be used for navigational purposes.
 
 ## Usage
 
@@ -183,6 +195,8 @@ ogprod ingest uk
 ogprod ingest argentina --year 2026
 ogprod ingest netherlands
 ogprod ingest colombia
+ogprod ingest us-gom --year 2026
+ogprod ingest guyana
 ogprod ingest italy
 ogprod ingest us-ak
 ```
@@ -304,6 +318,52 @@ the upstream terms for each source partition they use:
                  for unreconciled fields), enriched fields with ANH sedimentary basin
                  and onshore/offshore attributes, and normalized SGC BIP wellbores to
                  2D GeoParquet 1.1 (EPSG:4326).
+
+* source=us-gom (production/source=us-gom/**, geo/*/us-gom.parquet)
+  Publisher: Bureau of Safety and Environmental Enforcement (BSEE) &
+             Bureau of Ocean Energy Management (BOEM), US Department of the Interior
+  Source: https://www.data.bsee.gov/Main/OGOR-A.aspx
+          https://www.boem.gov/oil-gas-energy/mapping-and-data
+  Terms: US Federal Government Public Domain (17 U.S.C. § 105).
+  Attribution: Credit BSEE and BOEM as sources.
+  Modifications: ogprod summed multi-completion OGOR-A rows to well-field-month grain,
+                 converted monthly barrels and Mcf to calendar-day rates (bbl/d, e3m3/d),
+                 omitted undifferentiated INJECTION_VOLUME, dissolved BOEM OCS lease blocks
+                 into field ring-fences, and reprojected NAD 27 (EPSG:4267) geometries to
+                 GeoParquet 1.1 (EPSG:4326).
+
+* source=guyana (production/source=guyana/**, geo/{fields,facilities}/guyana.parquet)
+  Publisher: Ministry of Natural Resources, Government of Guyana (Petroleum Management Programme)
+  Source: https://petroleum.gov.gy/production-data
+  Terms: Public open government data published by the Guyana Ministry of Natural Resources.
+  Attribution: Credit Guyana Ministry of Natural Resources (Petroleum Management Programme).
+  Modifications: ogprod aggregated daily Stabroek per-FPSO oil and block gas/water/injection
+                 tables into monthly calendar-day average rates (bbl/d, e3m3/d) and paired
+                 them with Stabroek PPL Annex A field ring-fences and FPSO coordinates.
+
+* source=italy (production/source=italy/**, geo/*/italy.parquet)
+  Publisher: Ministero dell'Ambiente e della Sicurezza Energetica (MASE — UNMIG, Italy)
+  Source: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/
+          https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/elenco-dei-titoli-minerari/
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+           https://creativecommons.org/licenses/by/4.0/
+  Attribution: Credit Ministero dell'Ambiente e della Sicurezza Energetica (MASE — UNMIG).
+  Modifications: ogprod converted monthly gas Sm³ to e3m3/d and converted monthly liquid mass
+                 (kg) for crude oil, condensate, and LPG to bbl/d using standard Energy
+                 Institute / BP & IEA density factors per ADR 0013, dissolved concession
+                 KML polygons, and repackaged spatial registries as GeoParquet 1.1 (EPSG:4326).
+
+* source=us-ak (production/source=us-ak/**, geo/{fields,wells}/us-ak.parquet)
+  Publisher: Alaska Oil and Gas Conservation Commission (AOGCC) &
+             Alaska Department of Natural Resources (ADNR) Division of Oil & Gas
+  Source: https://www.commerce.alaska.gov/web/aogcc/data.aspx
+          https://dog.dnr.alaska.gov/Information/MapsAndGis
+  Terms: State of Alaska Public Records (public domain with standard agency disclaimer).
+  Attribution: Credit AOGCC and ADNR Division of Oil & Gas.
+  Modifications: ogprod converted monthly barrels and Mcf to calendar-day average rates
+                 (bbl/d, e3m3/d), preserved gross wellhead gas (with separate gas injection),
+                 appended field-level NGL rows, dissolved ADNR Unit/Participating Area
+                 polygons, and reprojected geometries to GeoParquet 1.1 (EPSG:4326).
 
 3. Disclaimer
 -------------
@@ -764,7 +824,11 @@ def publish_store(
         parent_commit=parent_commit,
     )
     if tag:
-        hf_api.create_tag(repo_id=target_repo, repo_type="dataset", tag=tag, exist_ok=True)
+        commit_oid = getattr(commit_info, "oid", None)
+        tag_kwargs: dict[str, Any] = {"repo_id": target_repo, "repo_type": "dataset", "tag": tag}
+        if commit_oid:
+            tag_kwargs["revision"] = commit_oid
+        hf_api.create_tag(**tag_kwargs, exist_ok=True)
     _emit_github_output("changed", "true")
     return PublishResult(
         repo_id=target_repo,
@@ -775,6 +839,19 @@ def publish_store(
         commit_url=getattr(commit_info, "commit_url", None),
         dry_run=False,
     )
+
+
+def _parse_source_filter(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    chosen = [s.strip().lower() for s in raw.split(",") if s.strip()]
+    if not chosen:
+        raise ValueError("--sources must list at least one valid source name")
+    known = set(sources.available())
+    unknown = [s for s in chosen if s not in known]
+    if unknown:
+        raise ValueError(f"unknown source(s): {unknown}; available: {sorted(known)}")
+    return list(dict.fromkeys(chosen))
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -817,9 +894,7 @@ def main(argv: list[str] | None = None) -> int:
             message=args.message,
         )
     else:
-        selected = (
-            [s.strip() for s in args.sources.split(",") if s.strip()] if args.sources else None
-        )
+        selected = _parse_source_filter(args.sources)
         result = publish_store(
             data_dir=args.data_dir,
             repo_id=args.repo,

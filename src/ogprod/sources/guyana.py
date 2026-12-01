@@ -30,7 +30,6 @@ primary sources because neither MNR nor GGMC exposes a public WFS/ArcGIS API:
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import re
@@ -766,17 +765,7 @@ def build_facilities_geo() -> gpd.GeoDataFrame:
 
 
 def _write_curated_geojson(gdf: gpd.GeoDataFrame, dest: Path, url: str) -> base.DownloadResult:
-    payload = gdf.to_json().encode("utf-8")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(f"{dest.name}.part")
-    part.write_bytes(payload)
-    part.replace(dest)
-    return base.DownloadResult(
-        path=dest,
-        url=url,
-        sha256=hashlib.sha256(payload).hexdigest(),
-        size_bytes=len(payload),
-    )
+    return base.write_bytes_download(gdf.to_json().encode("utf-8"), dest, url)
 
 
 def _parse_geo_from_file(kind: schema.GeoKind, paths: list[Path]) -> gpd.GeoDataFrame:
@@ -849,17 +838,7 @@ class Guyana(base.Source):
             csv_text = base.get_with_retry(client, csv_url).text
             bundle["csv_urls"][key] = csv_url
             bundle[f"{key}_csv"] = csv_text
-        payload = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(f"{dest.name}.part")
-        part.write_bytes(payload)
-        part.replace(dest)
-        return base.DownloadResult(
-            path=dest,
-            url=remote.url,
-            sha256=hashlib.sha256(payload).hexdigest(),
-            size_bytes=len(payload),
-        )
+        return base.write_json_download(bundle, dest, remote.url)
 
     def parse_production(self, raw: base.RawFile) -> pa.Table:
         """Parse a Guyana MNR JSON bundle or standalone per-FPSO oil CSV."""

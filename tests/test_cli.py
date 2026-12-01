@@ -28,15 +28,14 @@ def test_version() -> None:
 
 
 def test_sources_lists_all_connectors() -> None:
+    from ogprod import sources
+
     out = invoke("sources")
-    assert "argentina\tArgentina\tSecretaría de Energía\tfield\t" in out
-    assert "brazil\tBrazil\tANP\twell\t" in out
-    assert "colombia\tColombia\tANH\tfield\t" in out
-    assert "mexico\tMexico\tSENER / CNIH\tfield\t" in out
-    assert "netherlands\tNetherlands\tNLOG (TNO)\twell\t" in out
-    assert "norway\tNorway\tSodir\tfield\t" in out
-    assert "uk\tUnited Kingdom\tNSTA\tfield\t" in out
-    assert "us-ak\tUS (AK)\tAOGCC / ADNR\twell\t" in out
+    listed = {line.split("\t", 1)[0] for line in out.strip().splitlines() if line.strip()}
+    assert listed == set(sources.available())
+    for name in sources.available():
+        conn = sources.get(name)
+        assert f"{name}\t{conn.country}\t{conn.publisher}\t{conn.entity_type.value}\t" in out
 
 
 def test_ingest_local_file_coverage_and_sql(tmp_path: Path) -> None:

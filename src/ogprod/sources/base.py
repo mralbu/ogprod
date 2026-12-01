@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import tempfile
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Generator, Mapping
@@ -10,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import geopandas as gpd
 import httpx2
@@ -26,6 +29,7 @@ type RawFile = str | Path | BinaryIO
 USER_AGENT = "ogprod/0.1 (+https://github.com/mralbu/ogprod)"
 
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+_DEFAULT_ARCGIS_MAX_PAGES = 500
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,128 @@ def get_with_retry(
             if backoff_s > 0:
                 time.sleep(backoff_s * (2**attempt))
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def post_with_retry(
+    client: httpx2.Client,
+    url: str,
+    *,
+    json_body: Any | None = None,
+    data: Any | None = None,
+    retries: int = 3,
+    backoff_s: float = 1.0,
+) -> httpx2.Response:
+    """Perform an HTTP POST with bounded exponential backoff on transient errors / 5xx / 429."""
+    attempts = max(1, retries)
+    for attempt in range(attempts):
+        try:
+            if json_body is not None:
+                resp = client.post(url, json=json_body)
+            else:
+                resp = client.post(url, data=data)
+            resp.raise_for_status()
+            return resp
+        except httpx2.HTTPError as err:
+            if attempt + 1 >= attempts or not _is_retryable_http_error(err):
+                raise
+            if backoff_s > 0:
+                time.sleep(backoff_s * (2**attempt))
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def write_bytes_download(raw_bytes: bytes, dest: Path, url: str) -> DownloadResult:
+    """Atomically write ``raw_bytes`` to ``dest`` via a unique temp file and compute SHA-256."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        tmp.write_bytes(raw_bytes)
+        tmp.replace(dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return DownloadResult(
+        path=dest,
+        url=url,
+        sha256=hashlib.sha256(raw_bytes).hexdigest(),
+        size_bytes=len(raw_bytes),
+    )
+
+
+def write_json_download(payload: Any, dest: Path, url: str) -> DownloadResult:
+    """Serialize ``payload`` as compact UTF-8 JSON and write atomically to ``dest``."""
+    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return write_bytes_download(raw_bytes, dest, url)
+
+
+def raise_on_arcgis_error(
+    payload: Any,
+    label: str,
+    *,
+    error_cls: type[Exception] = ValueError,
+) -> dict[str, Any]:
+    """Validate that an ArcGIS REST response is a JSON object without an ``error`` field."""
+    if not isinstance(payload, dict):
+        raise error_cls(f"{label} returned non-object JSON payload")
+    if "error" in payload:
+        raise error_cls(f"{label} ArcGIS error: {payload['error']}")
+    return payload
+
+
+def arcgis_exceeded_limit(payload: dict[str, Any]) -> bool | None:
+    """Return the ArcGIS ``exceededTransferLimit`` flag if explicitly present, else ``None``."""
+    exceeded = payload.get("exceededTransferLimit")
+    if exceeded is None and isinstance(payload.get("properties"), dict):
+        exceeded = payload["properties"].get("exceededTransferLimit")
+    return exceeded if isinstance(exceeded, bool) else None
+
+
+def arcgis_has_more_pages(payload: dict[str, Any], page_count: int, page_size: int) -> bool:
+    """Determine whether an ArcGIS ``resultOffset`` query has additional pages to fetch."""
+    if page_count == 0:
+        return False
+    exceeded = arcgis_exceeded_limit(payload)
+    if exceeded is not None:
+        return exceeded
+    return page_count >= page_size
+
+
+def fetch_arcgis_paginated(
+    client: httpx2.Client,
+    base_url: str,
+    dest: Path,
+    *,
+    page_size: int = 2_000,
+    max_pages: int = _DEFAULT_ARCGIS_MAX_PAGES,
+    feature_collection: bool = True,
+    label: str = "ArcGIS",
+    error_cls: type[Exception] = ValueError,
+) -> DownloadResult:
+    """Paginate an ArcGIS REST query with ``resultOffset`` into a single JSON file."""
+    features: list[dict[str, Any]] = []
+    offset = 0
+    sep = "&" if "?" in base_url else "?"
+    for _ in range(max_pages):
+        page_url = f"{base_url}{sep}resultOffset={offset}&resultRecordCount={page_size}"
+        payload = raise_on_arcgis_error(
+            get_with_retry(client, page_url).json(), label, error_cls=error_cls
+        )
+        raw_feats = payload.get("features") or []
+        page_feats = raw_feats if isinstance(raw_feats, list) else []
+        features.extend(page_feats)
+        if not arcgis_has_more_pages(payload, len(page_feats), page_size):
+            break
+        offset += len(page_feats)
+    else:
+        raise error_cls(f"{label} pagination exceeded {max_pages} pages for {base_url}")
+
+    merged: dict[str, Any] = (
+        {"type": "FeatureCollection", "features": features}
+        if feature_collection
+        else {"features": features}
+    )
+    return write_json_download(merged, dest, base_url)
 
 
 def _verify_content_length(headers: httpx2.Headers, actual_bytes: int, url: str) -> None:

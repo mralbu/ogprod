@@ -21,7 +21,6 @@ third parties (NSTA User Agreement).
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import re
@@ -183,17 +182,6 @@ def _epoch_ms_to_year(series: pd.Series) -> pd.Series:
     ).astype("Int32")
 
 
-def _has_more_arcgis_pages(payload: dict[str, Any], page_count: int) -> bool:
-    if page_count == 0:
-        return False
-    exceeded = payload.get("exceededTransferLimit")
-    if exceeded is None and isinstance(payload.get("properties"), dict):
-        exceeded = payload["properties"].get("exceededTransferLimit")
-    if isinstance(exceeded, bool):
-        return exceeded
-    return page_count >= _PAGE_SIZE
-
-
 def _arcgis_query_url(
     service: str,
     layer_id: int,
@@ -218,20 +206,6 @@ def _arcgis_query_url(
     return f"{_ARCGIS_BASE}/{service}/FeatureServer/{layer_id}/query?" + "&".join(parts)
 
 
-def _write_json_atomic(payload: dict[str, Any], dest: Path, url: str) -> base.DownloadResult:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    raw_bytes = json.dumps(payload).encode("utf-8")
-    tmp = dest.with_name(f"{dest.name}.part")
-    tmp.write_bytes(raw_bytes)
-    tmp.replace(dest)
-    return base.DownloadResult(
-        path=dest,
-        url=url,
-        sha256=hashlib.sha256(raw_bytes).hexdigest(),
-        size_bytes=len(raw_bytes),
-    )
-
-
 def _fetch_arcgis_paginated(
     http: httpx2.Client,
     base_url: str,
@@ -240,26 +214,14 @@ def _fetch_arcgis_paginated(
     feature_collection: bool,
 ) -> base.DownloadResult:
     """Paginate an ArcGIS FeatureServer query with ``resultOffset`` into one JSON file."""
-    features: list[dict[str, Any]] = []
-    offset = 0
-    while True:
-        sep = "&" if "?" in base_url else "?"
-        page_url = f"{base_url}{sep}resultOffset={offset}&resultRecordCount={_PAGE_SIZE}"
-        payload = base.get_with_retry(http, page_url).json()
-        if "error" in payload:
-            raise ValueError(f"ArcGIS query error for {page_url}: {payload['error']}")
-        page_feats = payload.get("features", [])
-        features.extend(page_feats)
-        if not _has_more_arcgis_pages(payload, len(page_feats)):
-            break
-        offset += len(page_feats)
-
-    merged: dict[str, Any] = (
-        {"type": "FeatureCollection", "features": features}
-        if feature_collection
-        else {"features": features}
+    return base.fetch_arcgis_paginated(
+        http,
+        base_url,
+        dest,
+        page_size=_PAGE_SIZE,
+        feature_collection=feature_collection,
+        label="NSTA",
     )
-    return _write_json_atomic(merged, dest, base_url)
 
 
 def _resolve_first_layer_id(

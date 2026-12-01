@@ -72,6 +72,11 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 - **`uk` (NSTA):** 1975–present field/reporting-unit monthly oil, condensate, associated + dry gas, produced water, and water/gas injection via NSTA's hosted PPRS ArcGIS FeatureServer (offshore + onshore); offshore & onshore field polygons, offshore surface facilities, and offshore & onshore wellbore top holes (WGS84). Refreshed twice-monthly in CI under the NSTA User Agreement (non-commercial reuse with attribution).
 - **`argentina` (Secretaría de Energía — *Capítulo IV*):** 2006–present monthly oil, gas, water production + water/gas/CO₂ injection from yearly Res. 319/93 Capítulo IV CSVs (covering conventional + Vaca Muerta unconventional), aggregated to field (*yacimiento*) grain by default per [ADR 0011](adr/0011-multi-country-scaling-and-overview.md) (`web_wells = False`) with local Python well-level opt-in (`granularity="well"` / `parse_well_production`); field polygons (*Yacimientos*) and well points (*Capítulo IV - Pozos*). Published under **CC BY 4.0** (`datos.gob.ar` CKAN catalog).
 - **`netherlands` (NLOG / TNO):** 2003–present well-level onshore + Dutch North Sea oil, condensate, gas, produced water, and water/gas injection via the NLOG Datacenter REST API (`nlog-mapviewer-api/rest/prodfigures/well`); field polygons, hydrocarbon mining facilities, and hydrocarbon/storage wells via GDN GeoServices OGC WFS (reprojected from ED50 / UTM 31N `EPSG:23031` to `EPSG:4326`). Refreshed twice-monthly in CI; free reuse and redistribution with attribution to NLOG.NL.
+- **`colombia` (ANH / `datos.gov.co` + SGC BIP):** 2014–present field-level crude oil and natural gas via Socrata Open Data API (CC BY-SA 4.0); reconciled ANH RUTY field polygons enriched with ANH sedimentary basins plus SGC BIP hydrocarbon wellbores (`web_wells = True`, `search_all_wells = False`). Refreshed twice-monthly in CI.
+- **`us-gom` (BSEE / BOEM *OGOR-A*):** 1996–present well-level oil, gas, and produced water from direct HTTPS ASCII ZIPs (US federal public domain); BOEM block-dissolved field ring-fences, BSEE platform structures, and Gulf boreholes (NAD 27 → `EPSG:4326`). Refreshed twice-monthly in CI.
+- **`guyana` (Ministry of Natural Resources — *PMP*):** Dec 2019–present per-FPSO oil + Stabroek block gas, produced water, and water/gas injection aggregated from live Google Sheets CSVs (`petroleum.gov.gy`); 7 Stabroek PPL Annex A field ring-fences and 5 FPSOs with nameplate oil capacities. Refreshed twice-monthly in CI.
+- **`italy` (MASE / UNMIG):** 2004–present concession-level crude oil, condensate, LPG, and natural gas (single CSV, CC BY 4.0; liquids converted from `kg` per ADR 0013); hydrocarbon & storage concession polygons, platforms & onshore plants, and productive wells. Refreshed twice-monthly in CI.
+- **`us-ak` (AOGCC / ADNR):** 1919–present well-level oil, gross gas, water, and water/gas injection plus field-level NGL via open Azure Blob Storage bulk ZIPs (State of Alaska Public Records); ADNR Unit & Participating Area polygons and AOGCC wells. Refreshed twice-monthly in CI.
 
 ---
 
@@ -342,7 +347,6 @@ The US has **no unified national well-level database** (only state aggregates vi
 
 | Country | Publisher | Status & Reason |
 |---|---|---|
-| **Guyana** | Ministry of Natural Resources | High-interest offshore FPSO basin (Stabroek: Liza, Payara, Prosperity), but public per-FPSO tables have been irregular/stale and lack a stable machine-readable API. Monitor for an open-data release. |
 | **Angola** | ANPG | Block-level monthly HTML summaries exist (2020+), but field/well data is login-gated. |
 | **Indonesia** | SKK Migas | Portal behind Cloudflare/WAF; public reporting is contractor-level PDFs and annual EITI dashboards. |
 | **Malaysia** | PETRONAS MyData | Field/well production sits behind a commercial paywall. |

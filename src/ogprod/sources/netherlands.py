@@ -28,9 +28,7 @@ to NLOG.NL (https://www.nlog.nl/en/disclaimer).
 
 from __future__ import annotations
 
-import hashlib
 import json
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -131,8 +129,6 @@ _HYDROCARBON_BOREHOLE_TYPES = frozenset(
     {"DEV-HC", "EXP-HC", "EVA-HC", "EXP", "DEV-I", "DEV-SG", "DEV-SC", "OBS"}
 )
 
-_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
-
 
 def _normalize_environment_filter(environment: str | None) -> tuple[str, ...]:
     if environment is None:
@@ -180,14 +176,6 @@ def _remote_for_range(y0: int, y1: int, env: str) -> base.RemoteFile:
     )
 
 
-def _is_retryable(err: httpx2.HTTPError) -> bool:
-    if isinstance(err, httpx2.TransportError):
-        return True
-    if isinstance(err, httpx2.HTTPStatusError):
-        return err.response.status_code in _RETRYABLE_STATUS
-    return False
-
-
 def _post_json_with_retry(
     client: httpx2.Client,
     url: str,
@@ -196,21 +184,12 @@ def _post_json_with_retry(
     retries: int = 3,
     backoff_s: float = 1.0,
 ) -> list[dict[str, Any]]:
-    attempts = max(1, retries)
-    for attempt in range(attempts):
-        try:
-            resp = client.post(url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            if not isinstance(data, list):
-                raise ValueError(f"expected JSON list from NLOG API, got {type(data).__name__}")
-            return data
-        except httpx2.HTTPError as err:
-            if attempt + 1 >= attempts or not _is_retryable(err):
-                raise
-            if backoff_s > 0:
-                time.sleep(backoff_s * (2**attempt))
-    raise AssertionError("unreachable")  # pragma: no cover
+    data = base.post_with_retry(
+        client, url, json_body=payload, retries=retries, backoff_s=backoff_s
+    ).json()
+    if not isinstance(data, list):
+        raise ValueError(f"expected JSON list from NLOG API, got {type(data).__name__}")
+    return data
 
 
 def _parse_remote_params(url: str) -> tuple[int, int, str]:
@@ -533,6 +512,10 @@ class Netherlands(base.Source):
         " — free reuse and redistribution with attribution to NLOG.NL."
     )
     licence_url = _LICENCE_URL
+    methodology_note = (
+        "Gas rates are preserved at NLOG's 0 °C normal cubic metre (Nm³) reference condition "
+        "(~5.5% lower volume than 15 °C Sm³ reported by Sodir/ANP)."
+    )
     web_wells = True
     search_all_wells = False
 
@@ -579,17 +562,7 @@ class Netherlands(base.Source):
             "environment": env,
             "streams": streams,
         }
-        raw_bytes = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(f"{dest.name}.part")
-        part.write_bytes(raw_bytes)
-        part.replace(dest)
-        return base.DownloadResult(
-            path=dest,
-            url=remote.url,
-            sha256=hashlib.sha256(raw_bytes).hexdigest(),
-            size_bytes=len(raw_bytes),
-        )
+        return base.write_json_download(bundle, dest, remote.url)
 
     def parse_production(self, raw: base.RawFile) -> pa.Table:
         """Parse an NLOG production JSON bundle into canonical daily rates."""

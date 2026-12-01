@@ -416,9 +416,10 @@ def _deep_links_section(
     base: str,
     sample_field: tuple[str, str] | None,
 ) -> list[str]:
-    source_slugs = (
-        ", ".join(f"`{s['id']}`" for s in sources_list)
-        or "`argentina`, `brazil`, `colombia`, `mexico`, `netherlands`, `norway`, `uk`"
+    from ogprod import sources as sources_mod
+
+    source_slugs = ", ".join(f"`{s['id']}`" for s in sources_list) or ", ".join(
+        f"`{slug}`" for slug in sources_mod.available()
     )
     sample_src, sample_fid = sample_field or ("brazil", "BUZIOS")
     encoded_src = quote(sample_src, safe="")

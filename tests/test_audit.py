@@ -248,3 +248,73 @@ def test_audit_store_reports_corrupt_parquet_without_crashing(tmp_path: Path) ->
     assert not report.ok
     checks = {f.check for f in report.errors}
     assert {"partition", "geo_schema"} <= checks
+
+
+def test_shared_base_post_retry_and_arcgis_pagination(tmp_path: Path) -> None:
+    import json
+
+    calls = {"post": 0, "pages": 0}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url.endswith("/post-flaky"):
+            calls["post"] += 1
+            if calls["post"] == 1:
+                return httpx2.Response(503, text="busy")
+            return httpx2.Response(200, json={"ok": True})
+        if "/infinite" in url:
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "exceededTransferLimit": True,
+                    "features": [{"type": "Feature", "properties": {"id": 1}}],
+                },
+            )
+        if "/paginated" in url:
+            calls["pages"] += 1
+            if calls["pages"] == 1:
+                return httpx2.Response(
+                    200,
+                    json={
+                        "type": "FeatureCollection",
+                        "exceededTransferLimit": True,
+                        "features": [{"type": "Feature", "properties": {"id": 1}}],
+                    },
+                )
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "exceededTransferLimit": False,
+                    "features": [{"type": "Feature", "properties": {"id": 2}}],
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    resp = base.post_with_retry(
+        client, "https://example.test/post-flaky", json_body={"a": 1}, retries=3, backoff_s=0.0
+    )
+    assert resp.json() == {"ok": True}
+    assert calls["post"] == 2
+
+    dl = base.fetch_arcgis_paginated(
+        client,
+        "https://example.test/paginated?f=geojson",
+        tmp_path / "paginated.geojson",
+        page_size=1,
+        label="Test",
+    )
+    data = json.loads(dl.path.read_text(encoding="utf-8"))
+    assert [f["properties"]["id"] for f in data["features"]] == [1, 2]
+
+    with pytest.raises(ValueError, match="exceeded 2 pages"):
+        base.fetch_arcgis_paginated(
+            client,
+            "https://example.test/infinite?f=geojson",
+            tmp_path / "inf.geojson",
+            page_size=1,
+            max_pages=2,
+            label="Test",
+        )

@@ -384,11 +384,12 @@ def _export_map_layer(
     req_payload = {
         "layers": [{"locale": "es_MX", "layer": layer, "format": "shp", "fileName": name}]
     }
-    resp = http.post(_EXPORT_URL, data={"params": json.dumps(req_payload)})
-    resp.raise_for_status()
+    resp = base.post_with_retry(http, _EXPORT_URL, data={"params": json.dumps(req_payload)})
     result = resp.json()
     if "error" in result:
         raise ValueError(f"Mexico Mapa Hidrocarburos export failed for {layer}: {result['error']}")
+    if not isinstance(result, dict) or not result.get("filePath"):
+        raise ValueError(f"Mexico Mapa Hidrocarburos export missing filePath for {layer}")
     file_path = str(result["filePath"]).replace("\\", "/")
     ext = file_path.rsplit(".", 1)[-1].lower()
     dl_params = {

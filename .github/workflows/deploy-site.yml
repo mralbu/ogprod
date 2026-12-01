@@ -7,8 +7,11 @@ on:
       - "site/**"
       - "src/ogprod/export_web.py"
       - "src/ogprod/llms_txt.py"
+      - "src/ogprod/mirror.py"
+      - "src/ogprod/store.py"
+      - "src/ogprod/schema.py"
+      - "src/ogprod/geo.py"
       - "src/ogprod/sources/**"
-      - "scripts/export_site.py"
       - ".github/workflows/deploy-site.yml"
   workflow_dispatch:
     inputs:

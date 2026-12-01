@@ -32,7 +32,6 @@ canonical ``(field_id, period)`` row.
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import re
@@ -953,33 +952,9 @@ def _write_wells_geojson(
     dest: Path,
     source_url: str,
 ) -> base.DownloadResult:
-    merged = {"type": "FeatureCollection", "features": features}
-    payload = json.dumps(merged, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(f"{dest.name}.part")
-    part.write_bytes(payload)
-    part.replace(dest)
-    return base.DownloadResult(
-        path=dest,
-        url=source_url,
-        sha256=hashlib.sha256(payload).hexdigest(),
-        size_bytes=len(payload),
+    return base.write_json_download(
+        {"type": "FeatureCollection", "features": features}, dest, source_url
     )
-
-
-def _raise_on_arcgis_error(payload: Any, label: str) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise httpx2.RemoteProtocolError(f"{label} returned non-object JSON payload")
-    if "error" in payload:
-        raise httpx2.RemoteProtocolError(f"{label} ArcGIS error: {payload['error']}")
-    return payload
-
-
-def _arcgis_exceeded_limit(payload: dict[str, Any]) -> bool:
-    exceeded = payload.get("exceededTransferLimit")
-    if exceeded is None and isinstance(payload.get("properties"), dict):
-        exceeded = payload["properties"].get("exceededTransferLimit")
-    return bool(exceeded)
 
 
 def _fetch_sgc_chunk(http: httpx2.Client, chunk: list[int]) -> list[dict[str, Any]]:
@@ -991,11 +966,12 @@ def _fetch_sgc_chunk(http: httpx2.Client, chunk: list[int]) -> list[dict[str, An
             "f": "geojson",
         }
     )
-    page = _raise_on_arcgis_error(
+    page = base.raise_on_arcgis_error(
         base.get_with_retry(http, f"{_SGC_WELLS_QUERY_URL}?{params}").json(),
         "SGC BIP wells",
+        error_cls=httpx2.RemoteProtocolError,
     )
-    if _arcgis_exceeded_limit(page) and len(chunk) > 1:
+    if base.arcgis_exceeded_limit(page) and len(chunk) > 1:
         mid = len(chunk) // 2
         return _fetch_sgc_chunk(http, chunk[:mid]) + _fetch_sgc_chunk(http, chunk[mid:])
     page_feats = page.get("features")
@@ -1006,7 +982,11 @@ def _fetch_sgc_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadRe
     """Download all SGC BIP wells via OBJECTID-range chunking into one GeoJSON file."""
     ids_params = urlencode({"where": "1=1", "returnIdsOnly": "true", "f": "json"})
     ids_url = f"{_SGC_WELLS_QUERY_URL}?{ids_params}"
-    ids_payload = _raise_on_arcgis_error(base.get_with_retry(http, ids_url).json(), "SGC BIP IDs")
+    ids_payload = base.raise_on_arcgis_error(
+        base.get_with_retry(http, ids_url).json(),
+        "SGC BIP IDs",
+        error_cls=httpx2.RemoteProtocolError,
+    )
     raw_ids = ids_payload.get("objectIds") or []
     oids = sorted(int(oid) for oid in raw_ids)
 
@@ -1020,33 +1000,24 @@ def _fetch_sgc_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadRe
 
 def _fetch_anh_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadResult:
     """Fallback: paginate ANH Geovisor's ``Pozos`` layer when SGC BIP is unreachable."""
-    features: list[dict[str, Any]] = []
-    offset = 0
-    first_url = ""
-    while True:
-        params = urlencode(
-            {
-                "where": "1=1",
-                "outFields": _ANH_WELLS_OUT_FIELDS,
-                "outSR": "4326",
-                "resultOffset": offset,
-                "resultRecordCount": _ANH_WELLS_PAGE_SIZE,
-                "orderByFields": "OBJECTID ASC",
-                "f": "geojson",
-            }
-        )
-        url = f"{_ANH_WELLS_QUERY_URL}?{params}"
-        if not first_url:
-            first_url = url
-        page = _raise_on_arcgis_error(base.get_with_retry(http, url).json(), "ANH Geovisor wells")
-        page_feats = page.get("features") or []
-        if not isinstance(page_feats, list) or not page_feats:
-            break
-        features.extend(page_feats)
-        if len(page_feats) < _ANH_WELLS_PAGE_SIZE:
-            break
-        offset += len(page_feats)
-    return _write_wells_geojson(features, dest, first_url or _ANH_WELLS_QUERY_URL)
+    params = urlencode(
+        {
+            "where": "1=1",
+            "outFields": _ANH_WELLS_OUT_FIELDS,
+            "outSR": "4326",
+            "orderByFields": "OBJECTID ASC",
+            "f": "geojson",
+        }
+    )
+    return base.fetch_arcgis_paginated(
+        http,
+        f"{_ANH_WELLS_QUERY_URL}?{params}",
+        dest,
+        page_size=_ANH_WELLS_PAGE_SIZE,
+        feature_collection=True,
+        label="ANH Geovisor wells",
+        error_cls=httpx2.RemoteProtocolError,
+    )
 
 
 def _fetch_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadResult:
@@ -1148,17 +1119,7 @@ class Colombia(base.Source):
             "oil": oil_rows,
             "gas": gas_rows,
         }
-        payload = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(f"{dest.name}.part")
-        part.write_bytes(payload)
-        part.replace(dest)
-        return base.DownloadResult(
-            path=dest,
-            url=remote.url,
-            sha256=hashlib.sha256(payload).hexdigest(),
-            size_bytes=len(payload),
-        )
+        return base.write_json_download(bundle, dest, remote.url)
 
     def parse_production(self, raw: base.RawFile) -> pa.Table:
         """Parse a Colombia JSON bundle or standalone Socrata oil/gas CSV."""

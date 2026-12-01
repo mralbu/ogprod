@@ -13,10 +13,8 @@ ArcGIS DataService (requesting only needed columns via ``outFields``):
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import geopandas as gpd
 import httpx2
@@ -83,17 +81,6 @@ def _epoch_ms_to_year(series: pd.Series) -> pd.Series:
     ).astype("Int32")
 
 
-def _has_more_arcgis_pages(payload: dict[str, Any], page_count: int) -> bool:
-    if page_count == 0:
-        return False
-    exceeded = payload.get("exceededTransferLimit")
-    if exceeded is None and isinstance(payload.get("properties"), dict):
-        exceeded = payload["properties"].get("exceededTransferLimit")
-    if isinstance(exceeded, bool):
-        return exceeded
-    return page_count >= _PAGE_SIZE
-
-
 def _fetch_arcgis_geojson(
     http: httpx2.Client,
     layer_id: int,
@@ -101,40 +88,17 @@ def _fetch_arcgis_geojson(
     dest: Path,
 ) -> base.DownloadResult:
     """Fetch all features of a FactMaps layer (paginating with resultOffset) as one GeoJSON."""
-    features: list[dict[str, Any]] = []
-    offset = 0
-    first_url = ""
-    while True:
-        url = (
-            f"{_FACTMAPS_BASE}/{layer_id}/query"
-            f"?where=1%3D1&outFields={out_fields}&outSR=4326&orderByFields=OBJECTID+ASC"
-            f"&resultOffset={offset}&resultRecordCount={_PAGE_SIZE}&f=geojson"
-        )
-        if not first_url:
-            first_url = url
-        resp = base.get_with_retry(http, url)
-        payload = resp.json()
-        if isinstance(payload, dict) and "error" in payload:
-            raise ValueError(f"Sodir FactMaps layer {layer_id} ArcGIS error: {payload['error']}")
-        page_feats = payload.get("features", [])
-        features.extend(page_feats)
-        if not _has_more_arcgis_pages(payload, len(page_feats)):
-            break
-        offset += len(page_feats)
-
-    merged = {"type": "FeatureCollection", "features": features}
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    raw_bytes = json.dumps(merged).encode("utf-8")
-    tmp = dest.with_name(f"{dest.name}.part")
-    tmp.write_bytes(raw_bytes)
-    tmp.replace(dest)
-    import hashlib
-
-    return base.DownloadResult(
-        path=dest,
-        url=first_url,
-        sha256=hashlib.sha256(raw_bytes).hexdigest(),
-        size_bytes=len(raw_bytes),
+    base_url = (
+        f"{_FACTMAPS_BASE}/{layer_id}/query"
+        f"?where=1%3D1&outFields={out_fields}&outSR=4326&orderByFields=OBJECTID+ASC&f=geojson"
+    )
+    return base.fetch_arcgis_paginated(
+        http,
+        base_url,
+        dest,
+        page_size=_PAGE_SIZE,
+        feature_collection=True,
+        label=f"Sodir FactMaps layer {layer_id}",
     )
 
 

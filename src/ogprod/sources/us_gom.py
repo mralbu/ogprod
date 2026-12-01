@@ -719,6 +719,10 @@ class UsGom(base.Source):
     docs_url = _DOCS_URL
     licence = "US Federal Government Public Domain"
     licence_url = _LICENCE_URL
+    methodology_note = (
+        "BSEE OGOR-A INJECTION_VOLUME is omitted because fluid type (water vs gas) is not "
+        "distinguished; field polygons are dissolved BOEM OCS lease blocks."
+    )
     web_wells = True
     search_all_wells = False
 

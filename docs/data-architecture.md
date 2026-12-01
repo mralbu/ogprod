@@ -3,12 +3,17 @@
 This document specifies how `ogprod` downloads, normalizes, stores, and exports public oil & gas production, injection, and geospatial data for both local analytics (Python / DuckDB / QGIS) and a static web visualization app (MapLibre GL JS + DuckDB-WASM + PMTiles).
 
 Priority order of built-in sources:
-1. **Brazil — ANP** (first priority: 1941–2026 well-level production & injection, fields, wells, platforms/FPSOs)
-2. **Norway — Sodir** (field-level production 1971–present, field polygons, facilities, wellbores)
-3. **Mexico — SENER / ex-CNH SIH** (well- and field-level production + spatial layers)
+1. **Brazil — ANP** (1941–present well-level production & injection, fields, wells, platforms/FPSOs)
+2. **Norway — Sodir** (1971–present field-level production, field polygons, facilities, wellbores)
+3. **Mexico — SENER / ex-CNH SIH** (1960–present field-level + well parser & spatial layers)
 4. **United Kingdom — NSTA** (1975–present field-level offshore + onshore production & water/gas injection, fields, surface facilities, wellbores)
 5. **Argentina — Secretaría de Energía (*Capítulo IV*)** (2006–present field-level rollup default + optional local well parser for oil, gas, water, and water/gas/CO₂ injection; field polygons and well points)
 6. **Netherlands — NLOG (TNO)** (2003–present well-level onshore + Dutch North Sea oil, condensate, gas, water production and water/gas injection; field polygons, mining facilities, and hydrocarbon wells via OGC WFS)
+7. **Colombia — ANH / `datos.gov.co` + SGC BIP** (2014–present field-level oil & gas; reconciled RUTY field polygons + sedimentary basins, SGC BIP wellbores)
+8. **USA — Federal Offshore Gulf of Mexico (BSEE / BOEM *OGOR-A*)** (1996–present well-level oil, gas, water; BOEM block-dissolved field polygons, BSEE structures, Gulf boreholes)
+9. **Guyana — Ministry of Natural Resources (PMP)** (2019–present per-FPSO oil + Stabroek block gas/water/injection; 7 Stabroek PPL Annex A field ringfences and 5 active FPSOs with capacities)
+10. **Italy — MASE / UNMIG** (2004–present concession-level oil, condensate, LPG, gas with mass-to-barrel conversion per ADR 0013; concession polygons, platforms & onshore plants, productive wells)
+11. **USA — Alaska (AOGCC / ADNR)** (1919–present well-level oil, gross gas, water + water/gas injection and field-level NGL; ADNR Unit/Participating Area polygons, AOGCC wells)
 
 For the broader global survey of candidate countries, regulators, spatial layers, and expansion trade-offs, see [data-sources.md](data-sources.md).
 
@@ -21,7 +26,7 @@ Regulator Portals (CSV / WFS / GeoJSON — requesting only needed columns where 
         │
         ▼  `ogprod ingest <source>` (stream to temp, parse & project immediately, discard raw by default)
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ Layer 1 — Canonical Store  (data/store/)                                │
+│ Layer 1 — Canonical Store  (data/store/  &  HF mirror mralbu/ogprod)    │
 │   manifest.json                                    (URLs, SHA-256, cov) │
 │   production/source=<src>/year=<yyyy>/data.parquet (wide, float32, ZSTD)│
 │   geo/wells/<src>.parquet                          (GeoParquet 1.1)     │
@@ -31,11 +36,14 @@ Regulator Portals (CSV / WFS / GeoJSON — requesting only needed columns where 
         │
         ▼  `ogprod export-web` (read-only derived extracts for static hosting)
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ Layer 2 — Web Viz Artifacts  (data/web/)                                │
+│ Layer 2 — Web Viz Artifacts  (site/public/data/)                        │
+│   meta.json & llms.txt          (catalog, attribution, gaps, LLM guide) │
 │   tiles/ogprod.pmtiles          (MapLibre vector tiles: fields/fac/well)│
-│   geo/{fields,facilities,wells}.parquet  (GeoParquet 1.1 + bbox)        │
 │   rollups/{country,basin,field,facility}_monthly.parquet                │
-│   well_series/source=<src>/bucket=<00..ff>.parquet  (for DuckDB-WASM)   │
+│   rollups/{country,basin}_monthly.json & {fields,facilities}_summary    │
+│   rollups/{field,facility}_monthly/<src>.json   (lazy per-source shards)│
+│   search/index.json             (lazy global entity search index)       │
+│   (Well drill-down queries Layer-1 HF Parquet via lazy DuckDB-WASM)     │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -58,7 +66,7 @@ Default local root: `$OGPROD_DATA` (fallback `$XDG_DATA_HOME/ogprod`, else `~/.l
 
 | Column | Arrow Type | Unit | Nullable | Description |
 |---|---|---|---|---|
-| `source` | `string` | — | no | Country / jurisdiction slug (`"brazil"`, `"norway"`, `"mexico"`; future sub-national sources like `"us-gom"`) |
+| `source` | `string` | — | no | Country / jurisdiction slug (`"brazil"`, `"norway"`, `"mexico"`, `"us-gom"`, `"us-ak"`, …) |
 | `entity_type` | `string` | — | no | Reporting grain: `"well"` or `"field"` |
 | `entity_id` | `string` | — | no | Source-native identifier (`Poço` for ANP, `NPDID` for Sodir) |
 | `entity_name` | `string` | — | no | Human-readable entity name |
@@ -206,12 +214,30 @@ ANP's [**Fase de Desenvolvimento e Produção**](https://www.gov.br/anp/pt-br/ce
   - `geo/wells`: AOGCC `wells.zip` (~12,080 boreholes with 14-digit API, NAD 83 `EPSG:4269` coordinates with Alaska-bounded NAD 27 `EPSG:4267` fallback, `Offshore` flag, operator, status, and spud/completion dates).
   - `geo/facilities`: omitted because AOGCC `facilities.xlsx` lacks coordinates and well production rows do not link to `FacilityNumber`.
 
+### 3.10 Priority 10 — Guyana (Ministry of Natural Resources — *PMP*)
+
+- **Production & injection (`petroleum.gov.gy`, Dec 2019–present, public open data):**
+  - Resolves live Google Sheets CSVs referenced by the Ministry of Natural Resources Petroleum Management Programme WordPress charts (`882`, `2062`, `2063`, `2064`), aggregating daily per-FPSO oil (`Liza Destiny`, `Liza Unity`, `Prosperity`, `ONE GUYANA`, `Jaguar`) plus Stabroek block gas, produced water, water injection, and gas injection into monthly calendar-day rates.
+- **Geo (`EPSG:4326`, `web_wells = False`):**
+  - `geo/fields`: 7 Stabroek Petroleum Production Licence (PPL) Annex A development ring-fence polygons (`Liza`, `Payara`, `Yellowtail`, `Uaru`, `Whiptail`, `Hammerhead`, `Longtail`).
+  - `geo/facilities`: 5 active/development FPSO hubs with nameplate oil capacities.
+
+### 3.11 Priority 11 — Italy (MASE / UNMIG)
+
+- **Production (`unmig.mase.gov.it`, 2004–present, CC BY 4.0):**
+  - Single semicolon-delimited CSV (`produzione-YYYY.csv`) at concession grain (`entity_type = "field"`): natural gas (`Sm³` → `e3m3/d`) plus mass-reported crude oil, condensate (*gasolina*), and LPG (*GPL*) converted from `kg` to `bbl/d` using Energy Institute / BP & IEA standard density factors (see [ADR 0013](adr/0013-mass-to-barrel-conversion.md)).
+- **Geo (`EPSG:4326`, all three layers):**
+  - `geo/fields`: hydrocarbon concession polygons (`titoli-idrocarburi.kml`, filtered via `titoli-idrocarburi.csv` to exclude exploration permits) merged with gas storage concessions (`titoli-stoccaggio.kml`).
+  - `geo/facilities`: offshore platforms (`piattaforme.csv`) and onshore gathering/treatment plants (`centrali-idrocarburi.csv`).
+  - `geo/wells`: productive wells (`pozzi-idrocarburi.csv`, ~1.5k wells).
+
 ---
 
 ## 4. Web Viz Data Contract (Layer 2)
 
-Built by `ogprod export-web` from Layer 1 for static hosting (Cloudflare R2 / S3 / GitHub Pages):
-1. `tiles/ogprod.pmtiles` — MapLibre vector tiles (`fields`, `facilities`, `wells`).
-2. `geo/{fields,facilities,wells}.parquet` — GeoParquet 1.1 with `bbox` + Hilbert sort.
-3. `rollups/{country,basin,field,facility}_monthly.parquet` — pre-aggregated daily rates for instant DuckDB-WASM charts & FPSO utilization (`actual / oil_capacity_bpd`); `basin_monthly` falls back from `production.basin` to `fields.basin`, `production.region`, and `fields.region` (see [ADR 0010](adr/0010-basin-and-region-enrichment.md)).
-4. `well_series/` — bucketed Parquet for fast well-level drill-down over HTTP range requests.
+Built by `ogprod export-web` from Layer 1 for static hosting (GitHub Pages / Cloudflare R2 / S3; see [ADR 0008](adr/0008-web-explorer-loading.md)):
+1. `meta.json` & `llms.txt` — catalog of sources, attribution, licences, methodology notes, bounding boxes, years, products, mirror URLs, and known data gaps.
+2. `tiles/ogprod.pmtiles` — MapLibre vector tiles (`fields`, `field_centroids`, `facilities`, `wells`) built with Felt's `tippecanoe`.
+3. `rollups/{country,basin,field,facility}_monthly.parquet` — pre-aggregated monthly rates (including FPSO `oil_utilization = actual / oil_capacity_bpd`); `basin_monthly` falls back from `production.basin` to `fields.basin`, `production.region`, and `fields.region` (see [ADR 0010](adr/0010-basin-and-region-enrichment.md)).
+4. `rollups/{country,basin}_monthly.json`, `rollups/{fields,facilities}_summary.json`, and lazy per-source shards `rollups/{field,facility}_monthly/<source>.json` — instant JSON boot bundle and on-demand entity charts.
+5. `search/index.json` — lazy-loaded global search index for fields, facilities, and producing wells (with `fy`/`ly` year bounds so lazy DuckDB-WASM queries prune directly to Layer-1 Hugging Face `year=<yyyy>/data.parquet` partitions).

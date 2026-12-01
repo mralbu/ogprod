@@ -295,8 +295,11 @@ def test_publish_prune_legacy_cuts_over_v1_to_v2(tmp_path: Path) -> None:
 
 
 def test_dataset_card_uses_multi_source_license_and_attributions() -> None:
+    from ogprod import sources
+
     readme = publish_mirror._DATASET_README
     license_text = publish_mirror._DATASET_LICENSE
+    repo_readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
     assert "license: other\n" in readme
     assert "license_name: multi-source-open-government-data\n" in readme
@@ -310,6 +313,20 @@ def test_dataset_card_uses_multi_source_license_and_attributions() -> None:
         assert "ANP" in doc
         assert "SENER / CNIH" in doc
         assert "Petróleos Mexicanos" in doc
+
+    # Guardrail: every registered connector must be listed in HF README/LICENSE and README.md.
+    for slug in sources.available():
+        assert f"**`{slug}`" in readme, f"{slug!r} missing from HF _DATASET_README"
+        assert f"* source={slug} " in license_text, f"{slug!r} missing from HF _DATASET_LICENSE"
+        assert f"| `{slug}` |" in repo_readme, f"{slug!r} missing from README.md Built-in Sources"
+        assert f"(`{slug}`)" in repo_readme, f"{slug!r} missing from README.md License section"
+
+    assert publish_mirror._parse_source_filter(None) is None
+    assert publish_mirror._parse_source_filter(" Norway, UK , norway ") == ["norway", "uk"]
+    with pytest.raises(ValueError, match="at least one valid source"):
+        publish_mirror._parse_source_filter(" , ")
+    with pytest.raises(ValueError, match="unknown source"):
+        publish_mirror._parse_source_filter("norway,nonexistent")
 
 
 def test_publish_card_updates_only_changed_card_files(tmp_path: Path) -> None:
