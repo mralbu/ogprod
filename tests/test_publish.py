@@ -646,3 +646,72 @@ def test_prune_legacy_guards_in_publish_and_ci_refresh(tmp_path: Path) -> None:
             db=FailingOneStore(tmp_path),
             publish_fn=lambda **_: pytest.fail("publish_fn must not be called when a source fails"),
         )
+
+
+def test_publish_store_card_diff_412_retry_and_changed_before_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    _populate_store(
+        data_dir,
+        source="norway",
+        rows=[("F1", date(2026, 1, 1), 1000.0)],
+    )
+    local_scanned = publish_mirror.scan_local_store(data_dir / "store")
+    remote_manifest = mirror.merge_mirror_manifest(None, local_scanned)
+
+    # 1. update_card=True must be a no-op when remote README.md and LICENSE already match.
+    card_bytes = publish_mirror._DATASET_README.encode("utf-8")
+    license_bytes = publish_mirror._DATASET_LICENSE.encode("utf-8")
+    api_same = FakeHfApi(
+        sha="head-same",
+        manifest=remote_manifest,
+        remote_files=["manifest.json", "README.md", "LICENSE"],
+        file_contents={"README.md": card_bytes, "LICENSE": license_bytes},
+        tmp_dir=tmp_path,
+    )
+    res_noop = publish_mirror.publish_store(
+        data_dir=data_dir,
+        repo_id="mralbu/ogprod",
+        update_card=True,
+        api=api_same,
+        operation_classes=(FakeAdd, FakeDelete),
+    )
+    assert res_noop.changed is False
+    assert api_same.commits == []
+
+    # 2. HTTP 412 Precondition Failed retries and succeeds, and changed=true is emitted even if
+    #    create_tag subsequently fails.
+    class ConflictError(RuntimeError):
+        status_code = 412
+
+    class FlakyHfApi(FakeHfApi):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.commit_attempts = 0
+
+        def create_commit(self, **kwargs: Any) -> Any:
+            self.commit_attempts += 1
+            if self.commit_attempts == 1:
+                self.sha = "head-rebased"
+                raise ConflictError("412 Precondition Failed")
+            return super().create_commit(**kwargs)
+
+        def create_tag(self, **kwargs: Any) -> None:
+            raise RuntimeError("transient tag error")
+
+    gh_out = tmp_path / "gh_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    flaky_api = FlakyHfApi(sha="head-initial", manifest=None, tmp_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="transient tag error"):
+        publish_mirror.publish_store(
+            data_dir=data_dir,
+            repo_id="mralbu/ogprod",
+            tag="v2026.12",
+            api=flaky_api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+    assert flaky_api.commit_attempts == 2
+    assert len(flaky_api.commits) == 1
+    assert flaky_api.commits[0]["parent_commit"] == "head-rebased"
+    assert "changed=true" in gh_out.read_text(encoding="utf-8")

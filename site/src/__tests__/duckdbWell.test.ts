@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildWellPartitionUrls,
   buildWellQuerySql,
+  queryWellSeriesFromMirror,
   resolveWellQueryPlan,
 } from "../lib/duckdbWell";
 
@@ -50,5 +51,20 @@ describe("lazy DuckDB-WASM well query pruning", () => {
     expect(
       resolveWellQueryPlan({ sourceEntityType: "well", firstYear: 2021, lastYear: 2026 }),
     ).toEqual({ canQuery: true, firstYear: 2021, lastYear: 2026 });
+  });
+
+  it("rejects immediately when passed an already-aborted AbortSignal", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      queryWellSeriesFromMirror({
+        mirrorBaseUrl: "https://example.com",
+        source: "brazil",
+        wellId: "W1",
+        firstYear: 2024,
+        lastYear: 2025,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 });

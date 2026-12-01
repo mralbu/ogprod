@@ -85,6 +85,7 @@ export function buildWellQuerySql(urls: readonly string[], wellId: string): stri
 
 interface DuckDbHandle {
   query(sql: string): Promise<MonthlyPoint[]>;
+  cancel(): Promise<void>;
 }
 
 let duckdbPromise: Promise<DuckDbHandle> | null = null;
@@ -140,6 +141,13 @@ async function getDuckDb(): Promise<DuckDbHandle> {
           }
           return rows;
         },
+        async cancel(): Promise<void> {
+          try {
+            await conn.cancelSent();
+          } catch {
+            // Ignore cancel errors when no query is currently executing.
+          }
+        },
       };
     } catch (err) {
       worker?.terminate();
@@ -155,7 +163,7 @@ async function getDuckDb(): Promise<DuckDbHandle> {
 }
 
 const wellSeriesCache = new Map<string, MonthlyPoint[]>();
-const inFlightWellQueries = new Map<string, Promise<MonthlyPoint[]>>();
+let connQueue: Promise<void> = Promise.resolve();
 
 export async function queryWellSeriesFromMirror(params: {
   mirrorBaseUrl: string;
@@ -164,7 +172,12 @@ export async function queryWellSeriesFromMirror(params: {
   firstYear: number;
   lastYear: number;
   availableYears?: readonly number[];
+  signal?: AbortSignal;
 }): Promise<{ rows: MonthlyPoint[]; partitionsQueried: number }> {
+  const { signal } = params;
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
   const cacheKey = `${params.source}:${params.wellId}:${params.firstYear}-${params.lastYear}`;
   const urls = buildWellPartitionUrls(
     params.mirrorBaseUrl,
@@ -180,19 +193,38 @@ export async function queryWellSeriesFromMirror(params: {
   if (cached) {
     return { rows: cached, partitionsQueried: urls.length };
   }
-  let pending = inFlightWellQueries.get(cacheKey);
-  if (!pending) {
-    pending = (async () => {
-      const db = await getDuckDb();
-      const sql = buildWellQuerySql(urls, params.wellId);
-      const rows = await db.query(sql);
-      wellSeriesCache.set(cacheKey, rows);
-      return rows;
-    })().finally(() => {
-      inFlightWellQueries.delete(cacheKey);
-    });
-    inFlightWellQueries.set(cacheKey, pending);
+
+  const db = await getDuckDb();
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
   }
-  const rows = await pending;
-  return { rows, partitionsQueried: urls.length };
+
+  // Cancel any stale query on the shared connection and serialize execution.
+  await db.cancel();
+  const prev = connQueue;
+  let release!: () => void;
+  connQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+
+  const onAbort = () => {
+    void db.cancel();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const sql = buildWellQuerySql(urls, params.wellId);
+    const rows = await db.query(sql);
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    wellSeriesCache.set(cacheKey, rows);
+    return { rows, partitionsQueried: urls.length };
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    release();
+  }
 }

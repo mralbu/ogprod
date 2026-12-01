@@ -137,6 +137,7 @@ WITH monthly AS (
     SELECT source, field_id AS eid, period,
            SUM(CAST(oil_prod AS DOUBLE)) AS oil_bpd,
            SUM(CAST(gas_prod AS DOUBLE)) AS gas_e3m3d,
+           max(nullif(trim(CAST(field_name AS VARCHAR)), '')) AS field_name,
            max(nullif(trim(CAST(basin AS VARCHAR)), '')) AS basin,
            max(nullif(trim(CAST(region AS VARCHAR)), '')) AS region,
            max(nullif(trim(CAST(environment AS VARCHAR)), '')) AS environment,
@@ -155,6 +156,7 @@ SELECT source, eid,
        SUM(coalesce(oil_bpd, 0.0) * day(last_day(period))) / 1e6 AS cum_oil_mmbbl,
        max(CASE WHEN rn = 1 THEN oil_bpd END) AS latest_oil_bpd,
        max(CASE WHEN rn = 1 THEN gas_e3m3d END) AS latest_gas_e3m3d,
+       arg_max(field_name, period) FILTER (WHERE field_name IS NOT NULL) AS prod_field_name,
        arg_max(basin, period) FILTER (WHERE basin IS NOT NULL) AS prod_basin,
        arg_max(region, period) FILTER (WHERE region IS NOT NULL) AS prod_region,
        arg_max(environment, period) FILTER (WHERE environment IS NOT NULL) AS prod_environment,
@@ -427,7 +429,7 @@ def _row_to_monthly_point(row: dict[str, Any]) -> dict[str, Any]:
     point: dict[str, Any] = {"p": p_str}
     for col in schema.RATE_COLUMNS:
         val = _round_opt(row.get(col), 2)
-        if val is not None and val != 0.0:
+        if val is not None:
             point[col] = val
     return point
 
@@ -564,7 +566,7 @@ def _build_fields_summary(
             {
                 "source": src,
                 "field_id": fid,
-                "field_name": fid,
+                "field_name": _str_opt(st.get("prod_field_name")) or fid,
                 "basin": _str_opt(st.get("prod_basin")),
                 "region": _str_opt(st.get("prod_region")),
                 "environment": _str_opt(st.get("prod_environment")),

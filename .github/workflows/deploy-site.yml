@@ -5,13 +5,9 @@ on:
     branches: [main]
     paths:
       - "site/**"
-      - "src/ogprod/export_web.py"
-      - "src/ogprod/llms_txt.py"
-      - "src/ogprod/mirror.py"
-      - "src/ogprod/store.py"
-      - "src/ogprod/schema.py"
-      - "src/ogprod/geo.py"
-      - "src/ogprod/sources/**"
+      - "src/ogprod/**"
+      - "pyproject.toml"
+      - "uv.lock"
       - ".github/workflows/deploy-site.yml"
   workflow_dispatch:
     inputs:
@@ -46,19 +42,22 @@ concurrency:
 env:
   UV_LOCKED: "1"
   TIPPECANOE_VERSION: "2.79.0"
+  TIPPECANOE_SHA: "68ab8dcc229f95b8b25877697d5e8d66783af503"
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           enable-cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: "npm"
@@ -66,17 +65,20 @@ jobs:
 
       - name: Cache Felt tippecanoe binary
         id: cache-tippecanoe
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.local/tippecanoe
-          key: tippecanoe-${{ runner.os }}-${{ env.TIPPECANOE_VERSION }}
+          key: tippecanoe-ubuntu-24.04-${{ env.TIPPECANOE_VERSION }}-${{ env.TIPPECANOE_SHA }}
 
       - name: Build Felt tippecanoe on cache miss
         if: steps.cache-tippecanoe.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential libsqlite3-dev zlib1g-dev
-          git clone --depth 1 --branch "${TIPPECANOE_VERSION}" https://github.com/felt/tippecanoe.git /tmp/tippecanoe
+          git init /tmp/tippecanoe
+          git -C /tmp/tippecanoe remote add origin https://github.com/felt/tippecanoe.git
+          git -C /tmp/tippecanoe fetch --depth 1 origin "${TIPPECANOE_SHA}"
+          git -C /tmp/tippecanoe checkout --detach FETCH_HEAD
           make -C /tmp/tippecanoe -j"$(nproc)"
           mkdir -p ~/.local/tippecanoe/bin
           cp /tmp/tippecanoe/tippecanoe ~/.local/tippecanoe/bin/tippecanoe
@@ -86,7 +88,7 @@ jobs:
         run: echo "$HOME/.local/tippecanoe/bin" >> "$GITHUB_PATH"
 
       - name: Sync Python dependencies
-        run: uv sync
+        run: uv sync --no-dev
 
       - name: Export Layer-2 web assets from Hugging Face mirror
         env:
@@ -95,7 +97,7 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
-          uv run ogprod export-web \
+          uv run --no-dev ogprod export-web \
             --sync-mirror \
             --mirror "${INPUT_MIRROR}" \
             --revision "${INPUT_REVISION}" \
@@ -112,14 +114,14 @@ jobs:
       - name: Build static site
         working-directory: site
         env:
-          VITE_BASE_PATH: /ogprod/
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
           # Repository variable, e.g. https://ogprod.goatcounter.com/count; unset disables analytics.
           VITE_GOATCOUNTER_URL: ${{ vars.GOATCOUNTER_URL }}
         run: npm run build
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: site/dist
 
@@ -131,9 +133,10 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     needs: build
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

@@ -29,9 +29,10 @@ const PAGEVIEW_DEBOUNCE_MS = 1500;
 export function App() {
   const initial = useMemo(() => parseUrlState(window.location.search), []);
   const [activeSource, setActiveSource] = useState<SourceFilter>(
-    initial.source ?? (initial.selection.kind !== "overview" ? initial.selection.source : null),
+    initial.selection.kind !== "overview" ? initial.selection.source : initial.source,
   );
   const [selection, setSelection] = useState<EntitySelection>(initial.selection);
+  const hydratedWellKeyRef = useRef<string | null>(null);
   const [activeProducts, setActiveProducts] = useState<ChartSeriesKey[]>(initial.products);
   const [unitSystem, setUnitSystem] = useState<UnitSystem>(initial.units);
 
@@ -162,6 +163,9 @@ export function App() {
         return;
       }
 
+      const controller = new AbortController();
+      const wellKey = `${selection.source}:${selection.id}`;
+
       const runWellQuery = (firstYear?: number, lastYear?: number) => {
         const plan = resolveWellQueryPlan({
           sourceEntityType: srcMeta?.entity_type,
@@ -181,9 +185,10 @@ export function App() {
           firstYear: plan.firstYear,
           lastYear: plan.lastYear,
           availableYears: srcMeta?.years,
+          signal: controller.signal,
         })
           .then((res) => {
-            if (cancelled) return;
+            if (cancelled || controller.signal.aborted) return;
             setSeries(res.rows);
             setWellPartitionsQueried(res.partitionsQueried);
             if (res.rows.length === 0) {
@@ -192,7 +197,7 @@ export function App() {
             setLoadingSeries(false);
           })
           .catch((err: unknown) => {
-            if (cancelled) return;
+            if (cancelled || controller.signal.aborted) return;
             setSeries([]);
             setSeriesError(err instanceof Error ? err.message : String(err));
             setLoadingSeries(false);
@@ -203,14 +208,18 @@ export function App() {
       setLoadingSeries(true);
 
       // Deep links (?entity=well:<source>/<id>) lack fy/ly/coords until hydrated from search/index.json.
-      if (selection.firstYear === undefined || selection.lastYear === undefined) {
+      if (
+        (selection.firstYear === undefined || selection.lastYear === undefined) &&
+        hydratedWellKeyRef.current !== wellKey
+      ) {
         void loadSearchIndex()
           .then((entries) => {
             if (cancelled) return;
+            hydratedWellKeyRef.current = wellKey;
             const hit = entries.find(
               (e) => e.t === "well" && e.s === selection.source && e.id === selection.id,
             );
-            if (hit && hit.fy !== undefined && hit.ly !== undefined) {
+            if (hit) {
               setSelection({
                 kind: "well",
                 source: selection.source,
@@ -225,7 +234,7 @@ export function App() {
               });
               return;
             }
-            runWellQuery(hit?.fy, hit?.ly);
+            runWellQuery(undefined, undefined);
           })
           .catch((err: unknown) => {
             if (cancelled) return;
@@ -235,12 +244,14 @@ export function App() {
           });
         return () => {
           cancelled = true;
+          controller.abort();
         };
       }
 
       runWellQuery(selection.firstYear, selection.lastYear);
       return () => {
         cancelled = true;
+        controller.abort();
       };
     }
   }, [meta, activeSource, selection, countryMonthly, basinMonthly]);
@@ -353,6 +364,7 @@ export function App() {
           selection={selection}
           fieldsSummary={fieldsSummary}
           facilitiesSummary={facilitiesSummary}
+          unitSystem={unitSystem}
           onSelectEntity={handleSelectEntity}
         />
 

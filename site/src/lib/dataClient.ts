@@ -70,12 +70,16 @@ export function clearDataClientCaches(): void {
 export function loadFieldMonthlyShard(source: string): Promise<Record<string, MonthlyPoint[]>> {
   let pending = fieldShardCache.get(source);
   if (!pending) {
-    pending = fetchJson<Record<string, MonthlyPoint[]>>(`rollups/field_monthly/${source}.json`).catch(
-      (err: unknown) => {
-        fieldShardCache.delete(source);
-        throw err;
-      },
-    );
+    const encoded = encodeURIComponent(source);
+    pending = fetchJson<Record<string, MonthlyPoint[]>>(
+      `rollups/field_monthly/${encoded}.json`,
+    ).catch((err: unknown) => {
+      if (err instanceof HttpStatusError && err.status === 404) {
+        return {};
+      }
+      fieldShardCache.delete(source);
+      throw err;
+    });
     fieldShardCache.set(source, pending);
   }
   return pending;
@@ -84,8 +88,9 @@ export function loadFieldMonthlyShard(source: string): Promise<Record<string, Mo
 export function loadFacilityMonthlyShard(source: string): Promise<Record<string, MonthlyPoint[]>> {
   let pending = facilityShardCache.get(source);
   if (!pending) {
+    const encoded = encodeURIComponent(source);
     pending = fetchJson<Record<string, MonthlyPoint[]>>(
-      `rollups/facility_monthly/${source}.json`,
+      `rollups/facility_monthly/${encoded}.json`,
     ).catch((err: unknown) => {
       if (err instanceof HttpStatusError && err.status === 404) {
         return {};

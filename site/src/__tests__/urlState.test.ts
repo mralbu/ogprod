@@ -45,10 +45,12 @@ describe("URL query-param state sync", () => {
     expect(parseUrlState(qs)).toEqual(state);
   });
 
-  it("ignores invalid product names and unknown unit systems", () => {
-    const parsed = parseUrlState("?source=norway&products=oil_prod,bogus&units=invalid");
+  it("ignores invalid product names, unknown unit systems, and duplicates", () => {
+    const parsed = parseUrlState(
+      "?source=norway&products=oil_prod,bogus,oil_prod,gas_prod,gas_prod&units=invalid",
+    );
     expect(parsed.source).toBe("norway");
-    expect(parsed.products).toEqual(["oil_prod"]);
+    expect(parsed.products).toEqual(["oil_prod", "gas_prod"]);
     expect(parsed.units).toBe(DEFAULT_UNITS);
   });
 });

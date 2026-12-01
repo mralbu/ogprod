@@ -476,7 +476,10 @@ dependencies = [
     { name = "fastexcel" },
     { name = "geopandas" },
     { name = "httpx2" },
+    { name = "numpy" },
+    { name = "pandas" },
     { name = "pyarrow" },
+    { name = "shapely" },
 ]
 
 [package.dev-dependencies]
@@ -502,7 +505,10 @@ requires-dist = [
     { name = "fastexcel", specifier = ">=0.21.0" },
     { name = "geopandas", specifier = ">=1.2.0" },
     { name = "httpx2", specifier = ">=2.0" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "pandas", specifier = ">=3.1.1" },
     { name = "pyarrow", specifier = ">=26.0.1" },
+    { name = "shapely", specifier = ">=2.2.0" },
 ]
 
 [package.metadata.requires-dev]

@@ -58,14 +58,16 @@ jobs:
       succeeded: ${{ steps.refresh.outputs.succeeded }}
       failed: ${{ steps.refresh.outputs.failed }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           enable-cache: true
 
       - name: Sync dependencies (including publish group)
-        run: uv sync --group publish
+        run: uv sync --no-dev --group publish
 
       - name: Refresh regulators and publish healthy sources to Hugging Face
         id: refresh
@@ -87,7 +89,7 @@ jobs:
           if [[ "${INPUT_UPDATE_CARD}" == "true" ]]; then args+=(--update-card); fi
           if [[ "${INPUT_FORCE}" == "true" ]]; then args+=(--force); fi
           if [[ "${INPUT_DRY_RUN}" == "true" ]]; then args+=(--dry-run); fi
-          uv run --group publish python -m scripts.ci_refresh "${args[@]}"
+          uv run --no-dev --group publish python -m scripts.ci_refresh "${args[@]}"
 
   deploy-site:
     needs: update

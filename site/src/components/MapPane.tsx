@@ -20,13 +20,14 @@ import {
   shouldTriggerBasemapFallback,
 } from "../lib/mapStyle";
 import { formatCountryName } from "../lib/sourceLabels";
-import { formatCompactNumber, formatPercent } from "../lib/units";
+import { convertRate, formatCompactNumber, formatPercent, unitLabelFor } from "../lib/units";
 import type {
   EntitySelection,
   FacilitySummary,
   FieldSummary,
   SiteMeta,
   SourceFilter,
+  UnitSystem,
 } from "../types/data";
 
 interface MapPaneProps {
@@ -35,6 +36,7 @@ interface MapPaneProps {
   selection: EntitySelection;
   fieldsSummary: FieldSummary[];
   facilitiesSummary: FacilitySummary[];
+  unitSystem?: UnitSystem;
   onSelectEntity: (selection: EntitySelection) => void;
 }
 
@@ -77,6 +79,7 @@ export function MapPane({
   selection,
   fieldsSummary,
   facilitiesSummary,
+  unitSystem = "oilfield_e3m3",
   onSelectEntity,
 }: MapPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -86,6 +89,8 @@ export function MapPane({
   onSelectRef.current = onSelectEntity;
   const sourcesRef = useRef(meta.sources);
   sourcesRef.current = meta.sources;
+  const unitSystemRef = useRef<UnitSystem>(unitSystem);
+  unitSystemRef.current = unitSystem;
 
   const [showFields, setShowFields] = useState(true);
   const [showFacilities, setShowFacilities] = useState(true);
@@ -236,13 +241,16 @@ export function MapPane({
       const props = top.properties ?? {};
       const layerId = top.layer.id;
       const country = formatCountryName(String(props.source ?? ""), sourcesRef.current);
+      const oilUnit = unitLabelFor("oil_prod", unitSystemRef.current);
+      const fmtOil = (bpd: number) =>
+        `${formatCompactNumber(convertRate(bpd, "oil_prod", unitSystemRef.current))} ${oilUnit}`;
       let node: HTMLDivElement;
       if (layerId === "wells-circle") {
         const title = String(props.well_name ?? props.well_id ?? "");
         const subtitle = `Well · ${country}${props.field_name ? ` · ${String(props.field_name)}` : ""}`;
         const metric =
           props.latest_oil_bpd != null && Number.isFinite(Number(props.latest_oil_bpd))
-            ? `Latest Oil: ${formatCompactNumber(Number(props.latest_oil_bpd))} bbl/d`
+            ? `Latest Oil: ${fmtOil(Number(props.latest_oil_bpd))}`
             : undefined;
         node = buildPopupDom(title, subtitle, metric);
       } else if (layerId === "facilities-symbol") {
@@ -254,7 +262,7 @@ export function MapPane({
             props.oil_utilization != null && Number.isFinite(Number(props.oil_utilization))
               ? ` · Util: ${formatPercent(Number(props.oil_utilization))}`
               : "";
-          metric = `Cap: ${formatCompactNumber(Number(props.oil_capacity_bpd))} bbl/d${utilText}`;
+          metric = `Cap: ${fmtOil(Number(props.oil_capacity_bpd))}${utilText}`;
         }
         node = buildPopupDom(title, subtitle, metric);
       } else {
@@ -263,7 +271,7 @@ export function MapPane({
         const subtitle = `Field · ${country}${area ? ` · ${String(area)}` : ""}`;
         const metric =
           props.latest_oil_bpd != null && Number.isFinite(Number(props.latest_oil_bpd))
-            ? `Latest Oil: ${formatCompactNumber(Number(props.latest_oil_bpd))} bbl/d`
+            ? `Latest Oil: ${fmtOil(Number(props.latest_oil_bpd))}`
             : undefined;
         node = buildPopupDom(title, subtitle, metric);
       }
@@ -403,6 +411,55 @@ export function MapPane({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
+    if (selection.kind === "basin") {
+      const basinCoords = fieldsSummary.filter(
+        (f) =>
+          f.source === selection.source &&
+          f.basin === selection.basin &&
+          f.lon !== null &&
+          f.lat !== null,
+      );
+      if (basinCoords.length >= 2) {
+        let minLon = Infinity;
+        let minLat = Infinity;
+        let maxLon = -Infinity;
+        let maxLat = -Infinity;
+        for (const f of basinCoords) {
+          const flon = f.lon as number;
+          const flat = f.lat as number;
+          if (flon < minLon) minLon = flon;
+          if (flat < minLat) minLat = flat;
+          if (flon > maxLon) maxLon = flon;
+          if (flat > maxLat) maxLat = flat;
+        }
+        map.fitBounds(
+          [
+            [minLon, minLat],
+            [maxLon, maxLat],
+          ],
+          { padding: 56, duration: 700, maxZoom: 8 },
+        );
+      } else if (basinCoords.length === 1) {
+        map.flyTo({
+          center: [basinCoords[0].lon as number, basinCoords[0].lat as number],
+          zoom: Math.max(map.getZoom(), 7.5),
+          duration: 650,
+        });
+      } else {
+        const metaSrc = meta.sources.find((s) => s.id === selection.source);
+        if (metaSrc?.bbox) {
+          const [minx, miny, maxx, maxy] = metaSrc.bbox;
+          map.fitBounds(
+            [
+              [minx, miny],
+              [maxx, maxy],
+            ],
+            { padding: 48, duration: 700, maxZoom: 8 },
+          );
+        }
+      }
+      return;
+    }
     if (selection.kind !== "field" && selection.kind !== "facility" && selection.kind !== "well") {
       return;
     }
@@ -431,7 +488,7 @@ export function MapPane({
         duration: 650,
       });
     }
-  }, [selection, mapReady, fieldsSummary, facilitiesSummary]);
+  }, [selection, mapReady, fieldsSummary, facilitiesSummary, meta.sources]);
 
   return (
     <section

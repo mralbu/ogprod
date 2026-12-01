@@ -78,4 +78,16 @@ describe("dataClient cache eviction and 404 handling", () => {
     expect(entries[0].id).toBe("W1");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("URL-encodes source segments and treats 404 field shards as empty", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("not found", { status: 404 }));
+    globalThis.fetch = fetchMock;
+
+    const shard = await loadFieldMonthlyShard("../country_monthly");
+    expect(shard).toEqual({});
+    const requestedUrl = String(fetchMock.mock.calls[0]?.[0] ?? "");
+    expect(requestedUrl).toContain("rollups/field_monthly/..%2Fcountry_monthly.json");
+  });
 });

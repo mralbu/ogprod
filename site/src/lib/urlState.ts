@@ -31,10 +31,14 @@ export function parseUrlState(search: string): AppUrlState {
   const rawProducts = params.get("products");
   let products = DEFAULT_PRODUCTS;
   if (rawProducts) {
-    const parsed = rawProducts
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s): s is ChartSeriesKey => VALID_COLUMNS.has(s));
+    const parsed = Array.from(
+      new Set(
+        rawProducts
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s): s is ChartSeriesKey => VALID_COLUMNS.has(s)),
+      ),
+    );
     if (parsed.length > 0) {
       products = parsed;
     }

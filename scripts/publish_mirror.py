@@ -546,6 +546,7 @@ def plan_publish_operations(
     prune_legacy: bool = False,
     force: bool = False,
     update_card: bool = False,
+    changed_card_files: set[str] | None = None,
     updated_at: str | None = None,
 ) -> PublishPlan:
     """Validate sanity gates and compute the exact upload/delete set for HF commit."""
@@ -586,14 +587,23 @@ def plan_publish_operations(
         keep = _PRESERVED_ROOT_FILES | _manifest_paths(merged)
         deletes = sorted(f for f in remote_files if f not in keep and not f.startswith("."))
 
-    write_card = prune_legacy or remote_manifest is None or update_card
+    force_card = prune_legacy or remote_manifest is None
+    if force_card:
+        write_readme = True
+        write_license = True
+    elif update_card:
+        write_readme = True if changed_card_files is None else "README.md" in changed_card_files
+        write_license = True if changed_card_files is None else "LICENSE" in changed_card_files
+    else:
+        write_readme = False
+        write_license = False
     return PublishPlan(
         uploads=tuple(uploads),
         skipped=tuple(skipped),
         deletes=tuple(deletes),
         merged_manifest=merged,
-        write_readme=write_card,
-        write_license=write_card,
+        write_readme=write_readme,
+        write_license=write_license,
     )
 
 
@@ -759,6 +769,87 @@ def publish_card(
     )
 
 
+_MAX_COMMIT_RETRIES = 3
+
+
+def _is_http_412(err: Exception) -> bool:
+    resp = getattr(err, "response", None)
+    if getattr(resp, "status_code", None) == 412:
+        return True
+    return getattr(err, "status_code", None) == 412
+
+
+def _resolve_changed_card_files(
+    hf_api: Any,
+    target_repo: str,
+    parent_commit: str | None,
+    remote_files: list[str],
+    *,
+    update_card: bool,
+    prune_legacy: bool,
+    remote_manifest: dict[str, Any] | None,
+) -> set[str] | None:
+    if not update_card or prune_legacy or remote_manifest is None:
+        return None
+    updates, _ = _diff_card_files(hf_api, target_repo, parent_commit, set(remote_files))
+    return {name for name, _ in updates}
+
+
+def _plan_and_commit(
+    *,
+    hf_api: Any,
+    add_cls: Any,
+    delete_cls: Any,
+    store_root: Path,
+    local_sources: dict[str, Any],
+    target_repo: str,
+    dry_run: bool,
+    force: bool,
+    prune_legacy: bool,
+    update_card: bool,
+    message: str | None,
+) -> tuple[PublishPlan, Any | None]:
+    src_list = ", ".join(sorted(local_sources))
+    commit_msg = message or f"Update ogprod v2 mirror ({src_list})"
+    for attempt in range(1, _MAX_COMMIT_RETRIES + 1):
+        parent_commit, remote_manifest, remote_files = fetch_remote_state(hf_api, target_repo)
+        changed_cards = _resolve_changed_card_files(
+            hf_api,
+            target_repo,
+            parent_commit,
+            remote_files,
+            update_card=update_card,
+            prune_legacy=prune_legacy,
+            remote_manifest=remote_manifest,
+        )
+        plan = plan_publish_operations(
+            store_root,
+            local_sources,
+            remote_manifest,
+            remote_files=remote_files,
+            prune_legacy=prune_legacy,
+            force=force,
+            update_card=update_card,
+            changed_card_files=changed_cards,
+        )
+        if not plan.changed or dry_run:
+            return plan, None
+        ops = _build_commit_operations(plan, add_cls=add_cls, delete_cls=delete_cls)
+        try:
+            commit_info = hf_api.create_commit(
+                repo_id=target_repo,
+                repo_type="dataset",
+                operations=ops,
+                commit_message=commit_msg,
+                parent_commit=parent_commit,
+            )
+            return plan, commit_info
+        except Exception as err:
+            if not _is_http_412(err) or attempt == _MAX_COMMIT_RETRIES:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def publish_store(
     *,
     data_dir: str | Path | None = None,
@@ -785,15 +876,18 @@ def publish_store(
     local_sources = scan_local_store(store_root, source_filter=src_filter)
     hf_api, add_cls, delete_cls = _resolve_hf_client(api, operation_classes)
 
-    parent_commit, remote_manifest, remote_files = fetch_remote_state(hf_api, target_repo)
-    plan = plan_publish_operations(
-        store_root,
-        local_sources,
-        remote_manifest,
-        remote_files=remote_files,
-        prune_legacy=prune_legacy,
+    plan, commit_info = _plan_and_commit(
+        hf_api=hf_api,
+        add_cls=add_cls,
+        delete_cls=delete_cls,
+        store_root=store_root,
+        local_sources=local_sources,
+        target_repo=target_repo,
+        dry_run=dry_run,
         force=force,
+        prune_legacy=prune_legacy,
         update_card=update_card,
+        message=message,
     )
 
     if not plan.changed:
@@ -818,23 +912,14 @@ def publish_store(
             dry_run=True,
         )
 
-    ops = _build_commit_operations(plan, add_cls=add_cls, delete_cls=delete_cls)
-    src_list = ", ".join(sorted(local_sources))
-    commit_msg = message or f"Update ogprod v2 mirror ({src_list})"
-    commit_info = hf_api.create_commit(
-        repo_id=target_repo,
-        repo_type="dataset",
-        operations=ops,
-        commit_message=commit_msg,
-        parent_commit=parent_commit,
-    )
+    # Emit before create_tag so a transient tag error never masks a live mirror update.
+    _emit_github_output("changed", "true")
     if tag:
         commit_oid = getattr(commit_info, "oid", None)
         tag_kwargs: dict[str, Any] = {"repo_id": target_repo, "repo_type": "dataset", "tag": tag}
         if commit_oid:
             tag_kwargs["revision"] = commit_oid
         hf_api.create_tag(**tag_kwargs, exist_ok=True)
-    _emit_github_output("changed", "true")
     return PublishResult(
         repo_id=target_repo,
         changed=True,

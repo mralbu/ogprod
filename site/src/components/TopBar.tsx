@@ -8,7 +8,7 @@ import {
   hasCountryCodeInLabel,
   SOURCE_PILL_MAX,
 } from "../lib/sourceLabels";
-import { formatCompactNumber, UNIT_SYSTEMS } from "../lib/units";
+import { convertRate, formatCompactNumber, UNIT_SYSTEMS, unitLabelFor } from "../lib/units";
 import type { SearchEntry, SourceFilter, SourceMeta, UnitSystem } from "../types/data";
 
 interface TopBarProps {
@@ -327,7 +327,8 @@ export function TopBar({
                     </div>
                     {entry.lo !== undefined && entry.lo > 0 && (
                       <span className="font-tabular shrink-0 text-[11px] text-slate-600">
-                        {formatCompactNumber(entry.lo, 1)} bbl/d
+                        {formatCompactNumber(convertRate(entry.lo, "oil_prod", unitSystem), 1)}{" "}
+                        {unitLabelFor("oil_prod", unitSystem)}
                       </span>
                     )}
                   </button>

@@ -901,3 +901,41 @@ def test_country_rollup_summary_matches_reference(
             export_web._round_opt(grp["gas_prod"].iloc[-1], 1),
         )
         assert latest_by_source[src_str] == expected_latest
+
+
+def test_export_web_preserves_field_name_without_geo_and_explicit_zero_rates(
+    tmp_path: Path,
+) -> None:
+    prod = base.build_production_table(
+        source="norway",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(["99999", "99999"]),
+        entity_name=pd.Series(["NO GEO FIELD", "NO GEO FIELD"]),
+        period=pd.Series([date(2025, 1, 1), date(2025, 2, 1)]),
+        field_id=pd.Series(["99999", "99999"]),
+        field_name=pd.Series(["No Geo Field", "No Geo Field"]),
+        environment=pd.Series(["offshore", "offshore"]),
+        rates={
+            "oil_prod": pd.Series([1200.0, 0.0]),
+            "gas_prod": pd.Series([0.0, 50.0]),
+        },
+    )
+    write_production(prod, root=tmp_path)
+    out_dir = tmp_path / "web"
+    export_web.export_web(data_dir=tmp_path, out_dir=out_dir, skip_tiles=True)
+
+    fields_summary = json.loads(
+        (out_dir / "rollups" / "fields_summary.json").read_text(encoding="utf-8")
+    )
+    assert len(fields_summary) == 1
+    assert fields_summary[0]["field_id"] == "99999"
+    assert fields_summary[0]["field_name"] == "No Geo Field"
+
+    country = json.loads(
+        (out_dir / "rollups" / "country_monthly.json").read_text(encoding="utf-8")
+    )["norway"]
+    assert country[0]["oil_prod"] == 1200.0
+    assert country[0]["gas_prod"] == 0.0
+    assert country[1]["oil_prod"] == 0.0
+    assert country[1]["gas_prod"] == 50.0
+    assert "co2_inj" not in country[0]
