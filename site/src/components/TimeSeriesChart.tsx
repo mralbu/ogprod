@@ -1,5 +1,5 @@
-import * as echarts from "echarts";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { echarts } from "../lib/echarts";
 import {
   createLegendDoubleClickDetector,
   legendSelectionAfterDoubleClick,

@@ -3,6 +3,7 @@ import {
   formatCountryName,
   formatOverviewSubtitle,
   formatSourceDisplayName,
+  formatSourceOptionLabel,
 } from "../lib/sourceLabels";
 import type { SourceMeta } from "../types/data";
 
@@ -51,6 +52,21 @@ describe("formatSourceDisplayName", () => {
     expect(formatSourceDisplayName(multi[1], multi)).toBe("US (GoM)");
     expect(formatSourceDisplayName(multi[2], multi)).toBe("US (AK)");
     expect(formatSourceDisplayName(multi[3], multi)).toBe("Canada (NL)");
+  });
+});
+
+describe("formatSourceOptionLabel", () => {
+  it("omits redundant country code when display name already includes it", () => {
+    const list = [
+      { id: "brazil", country: "Brazil", country_code: "BR" },
+      { id: "us-gom", country: "United States", country_code: "US" },
+      { id: "us-ak", country: "United States", country_code: "US" },
+      { id: "uk", country: "United Kingdom", country_code: "GB" },
+    ];
+    expect(formatSourceOptionLabel(list[0], list)).toBe("Brazil (BR)");
+    expect(formatSourceOptionLabel(list[1], list)).toBe("US (GoM)");
+    expect(formatSourceOptionLabel(list[2], list)).toBe("US (AK)");
+    expect(formatSourceOptionLabel(list[3], list)).toBe("United Kingdom (GB)");
   });
 });
 

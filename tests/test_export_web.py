@@ -710,3 +710,194 @@ def test_export_web_guards_float32_inf_and_nat(tmp_path: Path) -> None:
     )
     assert summary[0]["latest_period"] is None
     assert summary[0]["latest_oil_bpd"] is None
+
+
+def test_sync_all_from_mirror_fetches_manifest_once(tmp_path: Path) -> None:
+    import httpx2
+
+    from ogprod import mirror
+
+    seed_dir = tmp_path / "seed"
+    _seed_multi_source_store(seed_dir)
+    store_root = seed_dir / "store"
+
+    br_rel = "production/source=brazil/year=2025/data.parquet"
+    no_rel = "production/source=norway/year=2026/data.parquet"
+    manifest_payload = {
+        "schema_version": 2,
+        "generated_at": "2026-02-01T00:00:00Z",
+        "sources": {
+            "brazil": {
+                "production": {
+                    "2025": mirror.compute_partition_stats(store_root / br_rel, br_rel),
+                },
+                "geo": {},
+            },
+            "norway": {
+                "production": {
+                    "2026": mirror.compute_partition_stats(store_root / no_rel, no_rel),
+                },
+                "geo": {},
+            },
+        },
+    }
+
+    manifest_fetches = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal manifest_fetches
+        path = str(request.url)
+        if path.endswith("/manifest.json"):
+            manifest_fetches += 1
+            return httpx2.Response(200, json=manifest_payload)
+        for rel in (br_rel, no_rel):
+            if path.endswith(f"/{rel}"):
+                return httpx2.Response(200, content=(store_root / rel).read_bytes())
+        return httpx2.Response(404)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    dest_db = store.Store(tmp_path / "synced")
+    synced = export_web.sync_all_from_mirror(dest_db, mirror_repo="mralbu/ogprod", client=client)
+    assert synced == ["brazil", "norway"]
+    assert manifest_fetches == 1
+
+
+def test_facilities_summary_preserves_production_only_and_sorts_shut_in_after_active() -> None:
+    fac_gdf = gpd.GeoDataFrame(
+        {
+            "source": ["brazil", "brazil", "brazil"],
+            "facility_id": ["ACTIVE_LOW", "SHUT_IN_BIG", "PLANNED_HUGE"],
+            "facility_name": ["Active Low", "Shut-In Big", "Planned Huge"],
+            "oil_capacity_bpd": [50_000.0, 200_000.0, 300_000.0],
+        },
+        geometry=[
+            shapely.Point(-42.5, -24.5),
+            shapely.Point(-42.6, -24.6),
+            shapely.Point(-42.7, -24.7),
+        ],
+        crs="EPSG:4326",
+    )
+    fac_stats = {
+        ("brazil", "ACTIVE_LOW"): {
+            "first_year": 2020,
+            "last_year": 2026,
+            "latest_period": date(2026, 1, 1),
+            "latest_oil_bpd": 10_000.0,
+            "latest_gas_e3m3d": 100.0,
+        },
+        ("brazil", "SHUT_IN_BIG"): {
+            "first_year": 2018,
+            "last_year": 2026,
+            "latest_period": date(2026, 1, 1),
+            "latest_oil_bpd": 0.0,
+            "latest_gas_e3m3d": 0.0,
+        },
+        ("brazil", "PROD_ONLY_FPSO"): {
+            "first_year": 2022,
+            "last_year": 2026,
+            "latest_period": date(2026, 1, 1),
+            "latest_oil_bpd": 80_000.0,
+            "latest_gas_e3m3d": 500.0,
+            "prod_facility_name": "FPSO Production Only",
+            "prod_basin": "Santos",
+            "prod_operator": "PETROBRAS",
+        },
+    }
+
+    summary = export_web._build_facilities_summary(fac_gdf, fac_stats)
+    ids = [row["facility_id"] for row in summary]
+    assert ids == ["PROD_ONLY_FPSO", "ACTIVE_LOW", "SHUT_IN_BIG", "PLANNED_HUGE"]
+    prod_only = summary[0]
+    assert prod_only["facility_name"] == "FPSO Production Only"
+    assert prod_only["basin"] == "Santos"
+    assert prod_only["lon"] is None
+
+
+@given(
+    active_oil=st.floats(min_value=0.1, max_value=500_000.0, allow_nan=False, allow_infinity=False),
+    shut_in_cap=st.floats(
+        min_value=0.0, max_value=500_000.0, allow_nan=False, allow_infinity=False
+    ),
+    planned_cap=st.floats(
+        min_value=0.0, max_value=500_000.0, allow_nan=False, allow_infinity=False
+    ),
+)
+def test_facility_sort_key_orders_active_before_shut_in_before_planned(
+    active_oil: float, shut_in_cap: float, planned_cap: float
+) -> None:
+    active = {"latest_oil_bpd": active_oil, "oil_capacity_bpd": 0.0}
+    shut_in = {"latest_oil_bpd": 0.0, "oil_capacity_bpd": shut_in_cap}
+    planned = {"latest_oil_bpd": None, "oil_capacity_bpd": planned_cap}
+    assert export_web._facility_sort_key(active) < export_web._facility_sort_key(shut_in)
+    assert export_web._facility_sort_key(shut_in) < export_web._facility_sort_key(planned)
+
+
+def test_export_web_cleans_up_stale_shards_and_pmtiles_on_skip_tiles(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "web"
+    _seed_multi_source_store(data_dir)
+
+    stale_field_shard = out_dir / "rollups" / "field_monthly" / "obsolete_source.json"
+    stale_fac_shard = out_dir / "rollups" / "facility_monthly" / "obsolete_source.json"
+    stale_tiles = out_dir / "tiles" / "ogprod.pmtiles"
+    stale_field_shard.parent.mkdir(parents=True, exist_ok=True)
+    stale_fac_shard.parent.mkdir(parents=True, exist_ok=True)
+    stale_tiles.parent.mkdir(parents=True, exist_ok=True)
+    stale_field_shard.write_text("{}", encoding="utf-8")
+    stale_fac_shard.write_text("{}", encoding="utf-8")
+    stale_tiles.write_bytes(b"stale pmtiles")
+
+    export_web.export_web(data_dir=data_dir, out_dir=out_dir, skip_tiles=True)
+
+    assert not stale_field_shard.exists()
+    assert not stale_fac_shard.exists()
+    assert not stale_tiles.exists()
+    assert (out_dir / "rollups" / "field_monthly" / "brazil.json").exists()
+
+
+@given(
+    rows=st.lists(
+        st.tuples(
+            st.sampled_from(["brazil", "norway", "uk"]),
+            st.integers(min_value=2000, max_value=2026),
+            st.integers(min_value=1, max_value=12),
+            st.one_of(
+                st.none(),
+                st.floats(min_value=0.0, max_value=1e6, allow_nan=False, allow_infinity=False),
+            ),
+            st.one_of(
+                st.none(),
+                st.floats(min_value=0.0, max_value=1e5, allow_nan=False, allow_infinity=False),
+            ),
+        ),
+        min_size=1,
+        max_size=30,
+    )
+)
+def test_country_rollup_summary_matches_reference(
+    rows: list[tuple[str, int, int, float | None, float | None]],
+) -> None:
+    # Deduplicate (source, period) and sort by (source, period), matching _COUNTRY_MONTHLY_SQL.
+    dedup: dict[tuple[str, date], tuple[float | None, float | None]] = {}
+    for src, yr, mo, oil, gas in rows:
+        dedup[(src, date(yr, mo, 1))] = (oil, gas)
+    ordered = sorted(dedup.items())
+    df = pd.DataFrame(
+        {
+            "source": [k[0] for k, _ in ordered],
+            "period": [k[1] for k, _ in ordered],
+            "oil_prod": [v[0] for _, v in ordered],
+            "gas_prod": [v[1] for _, v in ordered],
+        }
+    )
+
+    years_by_source, latest_by_source = export_web._country_rollup_summary(df)
+    for src, grp in df.groupby("source", sort=True):
+        src_str = str(src)
+        expected_years = sorted({d.year for d in grp["period"]})
+        assert years_by_source[src_str] == expected_years
+        expected_latest = (
+            export_web._round_opt(grp["oil_prod"].iloc[-1], 1),
+            export_web._round_opt(grp["gas_prod"].iloc[-1], 1),
+        )
+        assert latest_by_source[src_str] == expected_latest

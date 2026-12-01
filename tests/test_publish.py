@@ -482,3 +482,118 @@ def test_ci_refresh_isolates_sanity_gate_failure(
     out_text = gh_out.read_text(encoding="utf-8")
     assert "succeeded=norway\n" in out_text
     assert "failed=mexico\n" in out_text
+
+
+def test_ci_refresh_resolve_source_list() -> None:
+    from ogprod import sources as src_registry
+
+    assert ci_refresh.resolve_source_list(None) == list(ci_refresh.DEFAULT_CI_SOURCES)
+    assert ci_refresh.resolve_source_list("   ") == list(ci_refresh.DEFAULT_CI_SOURCES)
+    assert ci_refresh.resolve_source_list("all") == src_registry.available()
+    assert ci_refresh.resolve_source_list("ALL") == src_registry.available()
+    assert ci_refresh.resolve_source_list(" norway, mexico , norway ") == ["norway", "mexico"]
+    with pytest.raises(ValueError, match="unknown source"):
+        ci_refresh.resolve_source_list("norway,atlantis")
+
+
+def test_ci_refresh_main_exit_codes_and_all_fail_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_out = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+
+    ok_outcome = ci_refresh.RefreshOutcome(
+        succeeded=("norway",),
+        failed={},
+        publish=publish_mirror.PublishResult(
+            repo_id="mralbu/ogprod", changed=True, uploaded=1, skipped=0, deleted=0
+        ),
+    )
+    monkeypatch.setattr(ci_refresh, "run_refresh", lambda *args, **kwargs: ok_outcome)
+    assert ci_refresh.main(["--sources", "norway", "--data-dir", str(tmp_path)]) == 0
+
+    fail_outcome = ci_refresh.RefreshOutcome(
+        succeeded=("norway",),
+        failed={"mexico": "TimeoutError: slow"},
+        publish=publish_mirror.PublishResult(
+            repo_id="mralbu/ogprod", changed=True, uploaded=1, skipped=0, deleted=0
+        ),
+    )
+    monkeypatch.setattr(ci_refresh, "run_refresh", lambda *args, **kwargs: fail_outcome)
+    assert ci_refresh.main(["--sources", "norway,mexico", "--data-dir", str(tmp_path)]) == 1
+
+    # When every source fails before publish, changed=false is emitted to GITHUB_OUTPUT.
+    class FailingStore(Store):
+        def ingest(self, source: str, **kwargs: Any) -> Any:
+            del source, kwargs
+            raise RuntimeError("boom")
+
+    monkeypatch.undo()
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    outcome = ci_refresh.run_refresh(
+        ["norway"],
+        data_dir=tmp_path,
+        db=FailingStore(tmp_path),
+        publish_fn=lambda **kwargs: (_ for _ in ()).throw(AssertionError("should not publish")),
+    )
+    assert outcome.succeeded == ()
+    assert "norway" in outcome.failed
+    assert outcome.publish is None
+    out_text = gh_out.read_text(encoding="utf-8")
+    assert "changed=false\n" in out_text
+    assert "succeeded=\n" in out_text
+    assert "failed=norway\n" in out_text
+
+
+def test_publish_mirror_parse_source_filter_empty_store_and_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert publish_mirror._parse_source_filter(None) is None
+    assert publish_mirror._parse_source_filter("norway, uk , norway") == ["norway", "uk"]
+    with pytest.raises(ValueError, match="at least one valid source"):
+        publish_mirror._parse_source_filter(" , ")
+    with pytest.raises(ValueError, match="unknown source"):
+        publish_mirror._parse_source_filter("norway,mars")
+
+    empty_api = FakeHfApi(tmp_dir=tmp_path)
+    with pytest.raises(ValueError, match="no Layer-1 Parquet files found"):
+        publish_mirror.publish_store(
+            data_dir=tmp_path / "empty_data",
+            repo_id="mralbu/ogprod",
+            api=empty_api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+
+    captured_store: list[dict[str, Any]] = []
+    captured_card: list[dict[str, Any]] = []
+
+    def fake_publish_store(**kwargs: Any) -> publish_mirror.PublishResult:
+        captured_store.append(kwargs)
+        return publish_mirror.PublishResult(
+            repo_id="mralbu/ogprod",
+            changed=True,
+            uploaded=2,
+            skipped=1,
+            deleted=0,
+            commit_url="https://huggingface.co/datasets/mralbu/ogprod/commit/abc",
+            dry_run=bool(kwargs.get("dry_run")),
+        )
+
+    def fake_publish_card(**kwargs: Any) -> publish_mirror.PublishResult:
+        captured_card.append(kwargs)
+        return publish_mirror.PublishResult(
+            repo_id="mralbu/ogprod", changed=False, uploaded=0, skipped=2, deleted=0
+        )
+
+    monkeypatch.setattr(publish_mirror, "publish_store", fake_publish_store)
+    monkeypatch.setattr(publish_mirror, "publish_card", fake_publish_card)
+
+    assert (
+        publish_mirror.main(["--data-dir", str(tmp_path), "--sources", "norway,uk", "--dry-run"])
+        == 0
+    )
+    assert captured_store[0]["selected_sources"] == ["norway", "uk"]
+    assert captured_store[0]["dry_run"] is True
+
+    assert publish_mirror.main(["--card-only", "--repo", "mralbu/ogprod"]) == 0
+    assert captured_card[0]["repo_id"] == "mralbu/ogprod"

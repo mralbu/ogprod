@@ -1113,6 +1113,10 @@ class Brazil(base.Source):
     web_wells = True
     search_all_wells = True
 
+    def country_rollup_backfills(self) -> Mapping[str, Mapping[date, float]]:
+        """Official ANP national gas rates for the 2003-07..2005-06 well-level gap."""
+        return {"gas_prod": national_gas_gap_rates()}
+
     def discover_production(
         self,
         *,

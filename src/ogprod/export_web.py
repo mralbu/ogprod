@@ -20,10 +20,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeIs
 
 import duckdb
 import geopandas as gpd
@@ -34,7 +35,6 @@ import shapely
 
 from ogprod import llms_txt, mirror, schema, sources, store
 from ogprod.sources import base as sources_base
-from ogprod.sources import brazil
 
 # Synced with site/src/lib/mapStyle.ts (MAP_LAYER_MIN_ZOOM).
 _TILE_MIN_ZOOM = 0
@@ -166,7 +166,10 @@ _FACILITY_STATS_SQL = """
 WITH monthly AS (
     SELECT source, facility_id AS eid, period,
            SUM(CAST(oil_prod AS DOUBLE)) AS oil_bpd,
-           SUM(CAST(gas_prod AS DOUBLE)) AS gas_e3m3d
+           SUM(CAST(gas_prod AS DOUBLE)) AS gas_e3m3d,
+           max(nullif(trim(CAST(facility_name AS VARCHAR)), '')) AS facility_name,
+           max(nullif(trim(CAST(basin AS VARCHAR)), '')) AS basin,
+           max(nullif(trim(CAST(operator AS VARCHAR)), '')) AS operator
     FROM production WHERE facility_id <> ''
     GROUP BY source, facility_id, period
 ),
@@ -180,7 +183,11 @@ SELECT source, eid,
        max(period) AS latest_period,
        SUM(coalesce(oil_bpd, 0.0) * day(last_day(period))) / 1e6 AS cum_oil_mmbbl,
        max(CASE WHEN rn = 1 THEN oil_bpd END) AS latest_oil_bpd,
-       max(CASE WHEN rn = 1 THEN gas_e3m3d END) AS latest_gas_e3m3d
+       max(CASE WHEN rn = 1 THEN gas_e3m3d END) AS latest_gas_e3m3d,
+       arg_max(facility_name, period)
+           FILTER (WHERE facility_name IS NOT NULL) AS prod_facility_name,
+       arg_max(basin, period) FILTER (WHERE basin IS NOT NULL) AS prod_basin,
+       arg_max(operator, period) FILTER (WHERE operator IS NOT NULL) AS prod_operator
 FROM ranked GROUP BY source, eid
 """
 
@@ -206,17 +213,48 @@ SELECT source, eid,
 FROM ranked GROUP BY source, eid
 """
 
-_PRODUCT_COUNTS_SQL = """
-SELECT count(oil_prod),
-       count(condensate_prod),
-       count(ngl_prod),
-       count(gas_prod),
-       count(water_prod),
-       count(water_inj),
-       count(gas_inj),
-       count(co2_inj)
-FROM production
-WHERE source = ?
+_META_COVERAGE_SQL = """
+WITH p AS (
+    SELECT source,
+           count(*) AS rows,
+           count(DISTINCT entity_id) AS entities,
+           min(period) AS first_period,
+           max(period) AS last_period,
+           count(oil_prod) AS n_oil_prod,
+           count(condensate_prod) AS n_condensate_prod,
+           count(ngl_prod) AS n_ngl_prod,
+           count(gas_prod) AS n_gas_prod,
+           count(water_prod) AS n_water_prod,
+           count(water_inj) AS n_water_inj,
+           count(gas_inj) AS n_gas_inj,
+           count(co2_inj) AS n_co2_inj
+    FROM production
+    GROUP BY source
+),
+f AS (SELECT source, count(*) AS fields FROM fields GROUP BY source),
+fac AS (SELECT source, count(*) AS facilities FROM facilities GROUP BY source),
+w AS (SELECT source, count(*) AS wells FROM wells GROUP BY source)
+SELECT coalesce(p.source, f.source, fac.source, w.source) AS source,
+       coalesce(p.rows, 0) AS rows,
+       coalesce(p.entities, 0) AS producing_entities,
+       p.first_period,
+       p.last_period,
+       coalesce(f.fields, 0) AS fields,
+       coalesce(fac.facilities, 0) AS facilities,
+       coalesce(w.wells, 0) AS wells,
+       coalesce(p.n_oil_prod, 0) AS n_oil_prod,
+       coalesce(p.n_condensate_prod, 0) AS n_condensate_prod,
+       coalesce(p.n_ngl_prod, 0) AS n_ngl_prod,
+       coalesce(p.n_gas_prod, 0) AS n_gas_prod,
+       coalesce(p.n_water_prod, 0) AS n_water_prod,
+       coalesce(p.n_water_inj, 0) AS n_water_inj,
+       coalesce(p.n_gas_inj, 0) AS n_gas_inj,
+       coalesce(p.n_co2_inj, 0) AS n_co2_inj
+FROM p
+FULL OUTER JOIN f USING (source)
+FULL OUTER JOIN fac USING (source)
+FULL OUTER JOIN w USING (source)
+ORDER BY source
 """
 
 
@@ -295,16 +333,6 @@ def _connector_for_source(source_name: str) -> sources_base.Source | None:
     return sources.get(source_name) if source_name in sources.available() else None
 
 
-def _source_exports_web_wells(source_name: str) -> bool:
-    conn = _connector_for_source(source_name)
-    return conn.web_wells if conn is not None else True
-
-
-def _source_searches_all_wells(source_name: str) -> bool:
-    conn = _connector_for_source(source_name)
-    return conn.search_all_wells if conn is not None else False
-
-
 def _known_gaps_for_source(source_name: str) -> list[dict[str, Any]]:
     conn = _connector_for_source(source_name)
     if conn is None:
@@ -326,18 +354,39 @@ def _known_gaps_for_source(source_name: str) -> list[dict[str, Any]]:
     ]
 
 
+def _apply_source_country_backfills(
+    out: pd.DataFrame,
+    original: pd.DataFrame,
+    periods: pd.Series,
+    source_name: str,
+    backfills: Any,
+) -> pd.DataFrame:
+    is_src = out["source"] == source_name
+    for col, rates in backfills.items():
+        if col not in out.columns or not rates:
+            continue
+        replacements = periods.map(rates)
+        mask = is_src & replacements.notna()
+        if mask.any():
+            if out is original:
+                out = original.copy()
+            out.loc[mask, col] = replacements.loc[mask].astype("float64")
+    return out
+
+
 def _apply_country_gap_backfills(country_df: pd.DataFrame) -> pd.DataFrame:
-    """Splice official ANP national gas rates into Brazil's country rollup for 2003-07..2005-06."""
-    if country_df.empty or "gas_prod" not in country_df.columns:
+    """Apply optional connector-provided country-level rate backfills."""
+    if country_df.empty:
         return country_df
-    rates = brazil.national_gas_gap_rates()
+    out = country_df
     periods = pd.to_datetime(country_df["period"]).dt.date
-    replacements = periods.map(rates)
-    mask = (country_df["source"] == "brazil") & replacements.notna()
-    if not mask.any():
-        return country_df
-    out = country_df.copy()
-    out.loc[mask, "gas_prod"] = replacements.loc[mask].astype("float64")
+    for src_name in sorted(set(country_df["source"].astype(str))):
+        conn = _connector_for_source(src_name)
+        if conn is None:
+            continue
+        backfills = conn.country_rollup_backfills()
+        if backfills:
+            out = _apply_source_country_backfills(out, country_df, periods, src_name, backfills)
     return out
 
 
@@ -424,20 +473,25 @@ def _export_entity_monthly_rollups(
 
 def _write_sharded_monthly(df: pd.DataFrame, target_dir: Path, *, id_col: str) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
-    if df.empty:
-        return
     by_source: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    for rec in df.to_dict("records"):
-        src = str(rec["source"])
-        entity_id = str(rec[id_col])
-        point = _row_to_monthly_point(rec)
-        if "oil_utilization" in rec:
-            util = _round_opt(rec.get("oil_utilization"), 4)
-            if util is not None:
-                point["oil_util"] = util
-        by_source.setdefault(src, {}).setdefault(entity_id, []).append(point)
+    if not df.empty:
+        for rec in df.to_dict("records"):
+            src = str(rec["source"])
+            entity_id = str(rec[id_col])
+            point = _row_to_monthly_point(rec)
+            if "oil_utilization" in rec:
+                util = _round_opt(rec.get("oil_utilization"), 4)
+                if util is not None:
+                    point["oil_util"] = util
+            by_source.setdefault(src, {}).setdefault(entity_id, []).append(point)
+    written: set[str] = set()
     for src, payload in sorted(by_source.items()):
-        _atomic_write_json(target_dir / f"{src}.json", payload)
+        filename = f"{src}.json"
+        _atomic_write_json(target_dir / filename, payload)
+        written.add(filename)
+    for stale in target_dir.glob("*.json"):
+        if stale.name not in written:
+            stale.unlink(missing_ok=True)
 
 
 def _load_entity_stats(
@@ -455,7 +509,7 @@ def _load_entity_stats(
     return stats
 
 
-def _has_valid_geom(geom: Any) -> bool:
+def _has_valid_geom(geom: Any) -> TypeIs[shapely.Geometry]:
     return isinstance(geom, shapely.Geometry) and not geom.is_empty
 
 
@@ -472,25 +526,26 @@ def _build_fields_summary(
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    for _, row in fields_gdf.iterrows():
-        key = (str(row["source"]), str(row["field_id"]))
+    for row in fields_gdf.itertuples(index=False):
+        key = (str(getattr(row, "source", "")), str(getattr(row, "field_id", "")))
         seen.add(key)
         st = field_stats.get(key, {})
-        lon, lat = _geom_lon_lat(row.geometry)
+        lon, lat = _geom_lon_lat(getattr(row, "geometry", None))
         latest_p = st.get("latest_period")
         rows.append(
             {
                 "source": key[0],
                 "field_id": key[1],
-                "field_name": _str_opt(row.get("field_name")) or key[1],
-                "basin": _str_opt(row.get("basin")) or _str_opt(st.get("prod_basin")),
-                "region": _str_opt(row.get("region")) or _str_opt(st.get("prod_region")),
-                "environment": _str_opt(row.get("environment"))
+                "field_name": _str_opt(getattr(row, "field_name", None)) or key[1],
+                "basin": _str_opt(getattr(row, "basin", None)) or _str_opt(st.get("prod_basin")),
+                "region": _str_opt(getattr(row, "region", None)) or _str_opt(st.get("prod_region")),
+                "environment": _str_opt(getattr(row, "environment", None))
                 or _str_opt(st.get("prod_environment")),
-                "operator": _str_opt(row.get("operator")) or _str_opt(st.get("prod_operator")),
-                "status": _str_opt(row.get("status")),
-                "water_depth_m": _round_opt(row.get("water_depth_m"), 1),
-                "area_km2": _round_opt(row.get("area_km2"), 2),
+                "operator": _str_opt(getattr(row, "operator", None))
+                or _str_opt(st.get("prod_operator")),
+                "status": _str_opt(getattr(row, "status", None)),
+                "water_depth_m": _round_opt(getattr(row, "water_depth_m", None), 1),
+                "area_km2": _round_opt(getattr(row, "area_km2", None), 2),
                 "first_year": _int_opt(st.get("first_year")),
                 "last_year": _int_opt(st.get("last_year")),
                 "latest_period": _date_opt(latest_p),
@@ -527,8 +582,17 @@ def _build_fields_summary(
                 "lat": None,
             }
         )
-    rows.sort(key=lambda r: -(r["latest_oil_bpd"] or 0.0))
+    rows.sort(key=lambda r: -(r["latest_oil_bpd"] if r["latest_oil_bpd"] is not None else 0.0))
     return rows
+
+
+def _facility_sort_key(row: dict[str, Any]) -> tuple[int, float, float]:
+    latest = row["latest_oil_bpd"]
+    cap = row["oil_capacity_bpd"]
+    cap_val = cap if cap is not None else 0.0
+    if latest is not None:
+        return (0 if latest > 0.0 else 1, -latest, -cap_val)
+    return (2, -cap_val, 0.0)
 
 
 def _build_facilities_summary(
@@ -536,12 +600,14 @@ def _build_facilities_summary(
     fac_stats: dict[tuple[str, str], dict[str, Any]],
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for _, row in fac_gdf.iterrows():
-        key = (str(row["source"]), str(row["facility_id"]))
+    seen: set[tuple[str, str]] = set()
+    for row in fac_gdf.itertuples(index=False):
+        key = (str(getattr(row, "source", "")), str(getattr(row, "facility_id", "")))
+        seen.add(key)
         st = fac_stats.get(key, {})
-        lon, lat = _geom_lon_lat(row.geometry)
-        oil_cap = _round_opt(row.get("oil_capacity_bpd"), 1)
-        gas_cap = _round_opt(row.get("gas_capacity_e3m3d"), 1)
+        lon, lat = _geom_lon_lat(getattr(row, "geometry", None))
+        oil_cap = _round_opt(getattr(row, "oil_capacity_bpd", None), 1)
+        gas_cap = _round_opt(getattr(row, "gas_capacity_e3m3d", None), 1)
         latest_oil = _round_opt(st.get("latest_oil_bpd"), 1)
         latest_gas = _round_opt(st.get("latest_gas_e3m3d"), 1)
         oil_util = (
@@ -559,14 +625,17 @@ def _build_facilities_summary(
             {
                 "source": key[0],
                 "facility_id": key[1],
-                "facility_name": _str_opt(row.get("facility_name")) or key[1],
-                "facility_type": _str_opt(row.get("facility_type")),
-                "fields": _str_opt(row.get("fields")),
-                "basin": _str_opt(row.get("basin")),
-                "operator": _str_opt(row.get("operator")),
-                "status": _str_opt(row.get("status")),
-                "start_year": _int_opt(row.get("start_year")),
-                "water_depth_m": _round_opt(row.get("water_depth_m"), 1),
+                "facility_name": _str_opt(getattr(row, "facility_name", None))
+                or _str_opt(st.get("prod_facility_name"))
+                or key[1],
+                "facility_type": _str_opt(getattr(row, "facility_type", None)),
+                "fields": _str_opt(getattr(row, "fields", None)),
+                "basin": _str_opt(getattr(row, "basin", None)) or _str_opt(st.get("prod_basin")),
+                "operator": _str_opt(getattr(row, "operator", None))
+                or _str_opt(st.get("prod_operator")),
+                "status": _str_opt(getattr(row, "status", None)),
+                "start_year": _int_opt(getattr(row, "start_year", None)),
+                "water_depth_m": _round_opt(getattr(row, "water_depth_m", None), 1),
                 "oil_capacity_bpd": oil_cap,
                 "gas_capacity_e3m3d": gas_cap,
                 "first_year": _int_opt(st.get("first_year")),
@@ -580,7 +649,36 @@ def _build_facilities_summary(
                 "lat": lat,
             }
         )
-    rows.sort(key=lambda r: -(r["latest_oil_bpd"] or r["oil_capacity_bpd"] or 0.0))
+    for (src, fid), st in sorted(fac_stats.items()):
+        if (src, fid) in seen:
+            continue
+        latest_p = st.get("latest_period")
+        rows.append(
+            {
+                "source": src,
+                "facility_id": fid,
+                "facility_name": _str_opt(st.get("prod_facility_name")) or fid,
+                "facility_type": None,
+                "fields": None,
+                "basin": _str_opt(st.get("prod_basin")),
+                "operator": _str_opt(st.get("prod_operator")),
+                "status": None,
+                "start_year": None,
+                "water_depth_m": None,
+                "oil_capacity_bpd": None,
+                "gas_capacity_e3m3d": None,
+                "first_year": _int_opt(st.get("first_year")),
+                "last_year": _int_opt(st.get("last_year")),
+                "latest_period": _date_opt(latest_p),
+                "latest_oil_bpd": _round_opt(st.get("latest_oil_bpd"), 1),
+                "latest_gas_e3m3d": _round_opt(st.get("latest_gas_e3m3d"), 1),
+                "oil_utilization": None,
+                "gas_utilization": None,
+                "lon": None,
+                "lat": None,
+            }
+        )
+    rows.sort(key=_facility_sort_key)
     return rows
 
 
@@ -631,23 +729,25 @@ def _build_search_index(
                 }
             )
         )
-    for _, row in wells_gdf.iterrows():
-        src = str(row["source"])
-        key = (src, str(row["well_id"]))
+    search_all_by_source = {src: sources.get(src).search_all_wells for src in sources.available()}
+    for row in wells_gdf.itertuples(index=False):
+        src = str(getattr(row, "source", ""))
+        key = (src, str(getattr(row, "well_id", "")))
         st = well_stats.get(key)
-        if st is None and not _source_searches_all_wells(src):
+        if st is None and not search_all_by_source.get(src, False):
             continue
         st_rec = st or {}
-        lon, lat = _geom_lon_lat(row.geometry)
+        lon, lat = _geom_lon_lat(getattr(row, "geometry", None))
         entries.append(
             _compact_entry(
                 {
                     "t": "well",
                     "s": src,
                     "id": key[1],
-                    "n": _str_opt(row.get("well_name")) or key[1],
-                    "f": _str_opt(row.get("field_name")),
-                    "b": _str_opt(row.get("basin")) or _str_opt(row.get("region")),
+                    "n": _str_opt(getattr(row, "well_name", None)) or key[1],
+                    "f": _str_opt(getattr(row, "field_name", None)),
+                    "b": _str_opt(getattr(row, "basin", None))
+                    or _str_opt(getattr(row, "region", None)),
                     "lon": lon,
                     "lat": lat,
                     "fy": _int_opt(st_rec.get("first_year")),
@@ -656,25 +756,70 @@ def _build_search_index(
                 }
             )
         )
-    entries.sort(key=lambda item: -(item.get("lo") or 0.0))
+    entries.sort(key=lambda item: -float(item["lo"]) if item.get("lo") is not None else 0.0)
     return entries
 
 
 def _write_geojsonl_layer(
-    features: list[dict[str, Any]],
+    features: Iterable[dict[str, Any]],
     dest: Path,
     *,
     minzoom: int = 0,
 ) -> int:
-    if not features:
-        return 0
+    written = 0
     with dest.open("w", encoding="utf-8") as handle:
         for feat in features:
             row = {**feat, "tippecanoe": {"minzoom": minzoom}} if minzoom > 0 else feat
             handle.write(
                 json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
             )
-    return len(features)
+            written += 1
+    if written == 0:
+        dest.unlink(missing_ok=True)
+    return written
+
+
+def _iter_field_tile_pairs(
+    fields_gdf: gpd.GeoDataFrame,
+    field_stats: dict[tuple[str, str], dict[str, Any]],
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    for row in fields_gdf.itertuples(index=False):
+        geom = getattr(row, "geometry", None)
+        if not _has_valid_geom(geom):
+            continue
+        key = (str(getattr(row, "source", "")), str(getattr(row, "field_id", "")))
+        st = field_stats.get(key, {})
+        props = _compact_entry(
+            {
+                "source": key[0],
+                "field_id": key[1],
+                "field_name": _str_opt(getattr(row, "field_name", None)) or key[1],
+                "basin": _str_opt(getattr(row, "basin", None)) or _str_opt(st.get("prod_basin")),
+                "region": _str_opt(getattr(row, "region", None)) or _str_opt(st.get("prod_region")),
+                "operator": _str_opt(getattr(row, "operator", None))
+                or _str_opt(st.get("prod_operator")),
+                "environment": _str_opt(getattr(row, "environment", None))
+                or _str_opt(st.get("prod_environment")),
+                "status": _str_opt(getattr(row, "status", None)),
+                "first_year": _int_opt(st.get("first_year")),
+                "last_year": _int_opt(st.get("last_year")),
+                "cum_oil": _round_opt(st.get("cum_oil_mmbbl"), 3),
+                "latest_oil_bpd": _round_opt(st.get("latest_oil_bpd"), 1),
+                "latest_gas_e3m3d": _round_opt(st.get("latest_gas_e3m3d"), 1),
+            }
+        )
+        poly_feat = {
+            "type": "Feature",
+            "geometry": shapely.geometry.mapping(geom),
+            "properties": props,
+        }
+        pt = geom.representative_point()
+        centroid_feat = {
+            "type": "Feature",
+            "geometry": shapely.geometry.mapping(pt),
+            "properties": props,
+        }
+        yield poly_feat, centroid_feat
 
 
 def _field_tile_features(
@@ -683,52 +828,62 @@ def _field_tile_features(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     poly_feats: list[dict[str, Any]] = []
     centroid_feats: list[dict[str, Any]] = []
-    for _, row in fields_gdf.iterrows():
-        geom = row.geometry
-        if not _has_valid_geom(geom):
-            continue
-        key = (str(row["source"]), str(row["field_id"]))
-        st = field_stats.get(key, {})
-        props = _compact_entry(
-            {
-                "source": key[0],
-                "field_id": key[1],
-                "field_name": _str_opt(row.get("field_name")) or key[1],
-                "basin": _str_opt(row.get("basin")) or _str_opt(st.get("prod_basin")),
-                "region": _str_opt(row.get("region")) or _str_opt(st.get("prod_region")),
-                "operator": _str_opt(row.get("operator")) or _str_opt(st.get("prod_operator")),
-                "environment": _str_opt(row.get("environment"))
-                or _str_opt(st.get("prod_environment")),
-                "status": _str_opt(row.get("status")),
-                "first_year": _int_opt(st.get("first_year")),
-                "last_year": _int_opt(st.get("last_year")),
-                "cum_oil": _round_opt(st.get("cum_oil_mmbbl"), 3),
-                "latest_oil_bpd": _round_opt(st.get("latest_oil_bpd"), 1),
-                "latest_gas_e3m3d": _round_opt(st.get("latest_gas_e3m3d"), 1),
-            }
-        )
-        poly_feats.append(
-            {"type": "Feature", "geometry": shapely.geometry.mapping(geom), "properties": props}
-        )
-        pt = geom.representative_point()
-        centroid_feats.append(
-            {"type": "Feature", "geometry": shapely.geometry.mapping(pt), "properties": props}
-        )
+    for poly_feat, centroid_feat in _iter_field_tile_pairs(fields_gdf, field_stats):
+        poly_feats.append(poly_feat)
+        centroid_feats.append(centroid_feat)
     return poly_feats, centroid_feats
 
 
-def _facility_tile_features(
+def _write_field_tile_layers(
+    fields_gdf: gpd.GeoDataFrame,
+    field_stats: dict[tuple[str, str], dict[str, Any]],
+    poly_dest: Path,
+    centroid_dest: Path,
+) -> tuple[int, int]:
+    poly_minzoom = _TILE_LAYER_MIN_ZOOM["fields"]
+    centroid_minzoom = _TILE_LAYER_MIN_ZOOM["field_centroids"]
+    written = 0
+    with (
+        poly_dest.open("w", encoding="utf-8") as poly_handle,
+        centroid_dest.open("w", encoding="utf-8") as centroid_handle,
+    ):
+        for poly_feat, centroid_feat in _iter_field_tile_pairs(fields_gdf, field_stats):
+            poly_row = (
+                {**poly_feat, "tippecanoe": {"minzoom": poly_minzoom}}
+                if poly_minzoom > 0
+                else poly_feat
+            )
+            centroid_row = (
+                {**centroid_feat, "tippecanoe": {"minzoom": centroid_minzoom}}
+                if centroid_minzoom > 0
+                else centroid_feat
+            )
+            poly_handle.write(
+                json.dumps(poly_row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                + "\n"
+            )
+            centroid_handle.write(
+                json.dumps(centroid_row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                + "\n"
+            )
+            written += 1
+    if written == 0:
+        poly_dest.unlink(missing_ok=True)
+        centroid_dest.unlink(missing_ok=True)
+    return written, written
+
+
+def _iter_facility_tile_features(
     fac_gdf: gpd.GeoDataFrame,
     fac_stats: dict[tuple[str, str], dict[str, Any]],
-) -> list[dict[str, Any]]:
-    feats: list[dict[str, Any]] = []
-    for _, row in fac_gdf.iterrows():
-        geom = row.geometry
+) -> Iterator[dict[str, Any]]:
+    for row in fac_gdf.itertuples(index=False):
+        geom = getattr(row, "geometry", None)
         if not _has_valid_geom(geom):
             continue
-        key = (str(row["source"]), str(row["facility_id"]))
+        key = (str(getattr(row, "source", "")), str(getattr(row, "facility_id", "")))
         st = fac_stats.get(key, {})
-        oil_cap = _round_opt(row.get("oil_capacity_bpd"), 1)
+        oil_cap = _round_opt(getattr(row, "oil_capacity_bpd", None), 1)
         latest_oil = _round_opt(st.get("latest_oil_bpd"), 1)
         util = (
             round(latest_oil / oil_cap, 4)
@@ -739,13 +894,13 @@ def _facility_tile_features(
             {
                 "source": key[0],
                 "facility_id": key[1],
-                "facility_name": _str_opt(row.get("facility_name")) or key[1],
-                "facility_type": _str_opt(row.get("facility_type")),
-                "operator": _str_opt(row.get("operator")),
-                "fields": _str_opt(row.get("fields")),
-                "water_depth_m": _round_opt(row.get("water_depth_m"), 1),
+                "facility_name": _str_opt(getattr(row, "facility_name", None)) or key[1],
+                "facility_type": _str_opt(getattr(row, "facility_type", None)),
+                "operator": _str_opt(getattr(row, "operator", None)),
+                "fields": _str_opt(getattr(row, "fields", None)),
+                "water_depth_m": _round_opt(getattr(row, "water_depth_m", None), 1),
                 "oil_capacity_bpd": oil_cap,
-                "gas_capacity_e3m3d": _round_opt(row.get("gas_capacity_e3m3d"), 1),
+                "gas_capacity_e3m3d": _round_opt(getattr(row, "gas_capacity_e3m3d", None), 1),
                 "first_year": _int_opt(st.get("first_year")),
                 "last_year": _int_opt(st.get("last_year")),
                 "latest_oil_bpd": latest_oil,
@@ -753,55 +908,63 @@ def _facility_tile_features(
                 "oil_utilization": util,
             }
         )
-        feats.append(
-            {
-                "type": "Feature",
-                "geometry": shapely.geometry.mapping(geom),
-                "properties": props,
-            }
-        )
-    return feats
+        yield {
+            "type": "Feature",
+            "geometry": shapely.geometry.mapping(geom),
+            "properties": props,
+        }
 
 
-def _well_tile_features(
+def _facility_tile_features(
+    fac_gdf: gpd.GeoDataFrame,
+    fac_stats: dict[tuple[str, str], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return list(_iter_facility_tile_features(fac_gdf, fac_stats))
+
+
+def _iter_well_tile_features(
     wells_gdf: gpd.GeoDataFrame,
     well_stats: dict[tuple[str, str], dict[str, Any]],
-) -> list[dict[str, Any]]:
-    feats: list[dict[str, Any]] = []
-    for _, row in wells_gdf.iterrows():
-        geom = row.geometry
+) -> Iterator[dict[str, Any]]:
+    web_wells_by_source = {src: sources.get(src).web_wells for src in sources.available()}
+    for row in wells_gdf.itertuples(index=False):
+        geom = getattr(row, "geometry", None)
         if not _has_valid_geom(geom):
             continue
-        src = str(row["source"])
-        if not _source_exports_web_wells(src):
+        src = str(getattr(row, "source", ""))
+        if not web_wells_by_source.get(src, True):
             continue
-        key = (src, str(row["well_id"]))
+        key = (src, str(getattr(row, "well_id", "")))
         st = well_stats.get(key, {})
         props = _compact_entry(
             {
                 "source": key[0],
                 "well_id": key[1],
-                "well_name": _str_opt(row.get("well_name")) or key[1],
-                "field_id": _str_opt(row.get("field_id")),
-                "field_name": _str_opt(row.get("field_name")),
-                "basin": _str_opt(row.get("basin")),
-                "environment": _str_opt(row.get("environment")),
-                "status": _str_opt(row.get("status")),
-                "lift_method": _str_opt(row.get("lift_method")),
+                "well_name": _str_opt(getattr(row, "well_name", None)) or key[1],
+                "field_id": _str_opt(getattr(row, "field_id", None)),
+                "field_name": _str_opt(getattr(row, "field_name", None)),
+                "basin": _str_opt(getattr(row, "basin", None)),
+                "environment": _str_opt(getattr(row, "environment", None)),
+                "status": _str_opt(getattr(row, "status", None)),
+                "lift_method": _str_opt(getattr(row, "lift_method", None)),
                 "first_year": _int_opt(st.get("first_year")),
                 "last_year": _int_opt(st.get("last_year")),
                 "cum_oil": _round_opt(st.get("cum_oil_mmbbl"), 3),
                 "latest_oil_bpd": _round_opt(st.get("latest_oil_bpd"), 1),
             }
         )
-        feats.append(
-            {
-                "type": "Feature",
-                "geometry": shapely.geometry.mapping(geom),
-                "properties": props,
-            }
-        )
-    return feats
+        yield {
+            "type": "Feature",
+            "geometry": shapely.geometry.mapping(geom),
+            "properties": props,
+        }
+
+
+def _well_tile_features(
+    wells_gdf: gpd.GeoDataFrame,
+    well_stats: dict[tuple[str, str], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return list(_iter_well_tile_features(wells_gdf, well_stats))
 
 
 def _build_pmtiles(
@@ -813,23 +976,42 @@ def _build_pmtiles(
     stats: dict[str, dict[tuple[str, str], dict[str, Any]]],
     tippecanoe_bin: str,
 ) -> bool:
-    poly_feats, centroid_feats = _field_tile_features(fields_gdf, stats["fields"])
-    fac_feats = _facility_tile_features(fac_gdf, stats["facilities"])
-    well_feats = _well_tile_features(wells_gdf, stats["wells"])
-
     with tempfile.TemporaryDirectory(prefix="ogprod-tiles-") as tmp:
         tmp_dir = Path(tmp)
-        layer_specs = [
-            ("fields", poly_feats, tmp_dir / "fields.geojsonl"),
-            ("field_centroids", centroid_feats, tmp_dir / "field_centroids.geojsonl"),
-            ("facilities", fac_feats, tmp_dir / "facilities.geojsonl"),
-            ("wells", well_feats, tmp_dir / "wells.geojsonl"),
-        ]
         layer_args: list[str] = []
-        for layer_name, feats, path in layer_specs:
-            minzoom = _TILE_LAYER_MIN_ZOOM[layer_name]
-            if _write_geojsonl_layer(feats, path, minzoom=minzoom) > 0:
-                layer_args.extend(["-L", f"{layer_name}:{path}"])
+
+        fields_path = tmp_dir / "fields.geojsonl"
+        centroids_path = tmp_dir / "field_centroids.geojsonl"
+        poly_count, centroid_count = _write_field_tile_layers(
+            fields_gdf, stats["fields"], fields_path, centroids_path
+        )
+        if poly_count > 0:
+            layer_args.extend(["-L", f"fields:{fields_path}"])
+        if centroid_count > 0:
+            layer_args.extend(["-L", f"field_centroids:{centroids_path}"])
+
+        fac_path = tmp_dir / "facilities.geojsonl"
+        if (
+            _write_geojsonl_layer(
+                _iter_facility_tile_features(fac_gdf, stats["facilities"]),
+                fac_path,
+                minzoom=_TILE_LAYER_MIN_ZOOM["facilities"],
+            )
+            > 0
+        ):
+            layer_args.extend(["-L", f"facilities:{fac_path}"])
+
+        wells_path = tmp_dir / "wells.geojsonl"
+        if (
+            _write_geojsonl_layer(
+                _iter_well_tile_features(wells_gdf, stats["wells"]),
+                wells_path,
+                minzoom=_TILE_LAYER_MIN_ZOOM["wells"],
+            )
+            > 0
+        ):
+            layer_args.extend(["-L", f"wells:{wells_path}"])
+
         if not layer_args:
             return False
 
@@ -891,21 +1073,25 @@ def _source_bbox(
     ]
 
 
-def _source_years_and_products(
-    con: duckdb.DuckDBPyConnection, source_name: str
-) -> tuple[list[int], list[str]]:
-    years_df = con.execute(
-        "SELECT DISTINCT year(period) AS y FROM production WHERE source = ? ORDER BY 1",
-        [source_name],
-    ).df()
-    years = [int(y) for y in years_df["y"].tolist()]
-    counts_row = con.execute(_PRODUCT_COUNTS_SQL, [source_name]).fetchone()
-    products = [
-        col
-        for idx, col in enumerate(schema.RATE_COLUMNS)
-        if counts_row is not None and int(counts_row[idx]) > 0
-    ]
-    return years, products
+def _country_rollup_summary(
+    country_df: pd.DataFrame,
+) -> tuple[dict[str, list[int]], dict[str, tuple[float | None, float | None]]]:
+    years_by_source: dict[str, set[int]] = {}
+    latest_by_source: dict[str, tuple[float | None, float | None]] = {}
+    if country_df.empty:
+        return {}, latest_by_source
+    periods = pd.to_datetime(country_df["period"]).dt.year
+    for src_val, yr, oil_val, gas_val in zip(
+        country_df["source"],
+        periods,
+        country_df["oil_prod"],
+        country_df["gas_prod"],
+        strict=True,
+    ):
+        src = str(src_val)
+        years_by_source.setdefault(src, set()).add(int(yr))
+        latest_by_source[src] = (_round_opt(oil_val, 1), _round_opt(gas_val, 1))
+    return {src: sorted(yrs) for src, yrs in years_by_source.items()}, latest_by_source
 
 
 def _build_meta(
@@ -918,17 +1104,17 @@ def _build_meta(
     revision: str,
     has_tiles: bool,
 ) -> dict[str, Any]:
-    cov = db.coverage()
+    cov = con.execute(_META_COVERAGE_SQL).df()
+    years_by_source, latest_by_source = _country_rollup_summary(country_df)
     local_manifest = db.manifest().get("sources", {})
     sources_list: list[dict[str, Any]] = []
 
     for rec in cov.to_dict("records"):
         src = str(rec["source"])
         conn = _connector_for_source(src)
-        years, products = _source_years_and_products(con, src)
-        src_country = country_df.loc[country_df["source"] == src]
-        latest_oil = _round_opt(src_country["oil_prod"].iloc[-1], 1) if len(src_country) else None
-        latest_gas = _round_opt(src_country["gas_prod"].iloc[-1], 1) if len(src_country) else None
+        years = years_by_source.get(src, [])
+        products = [col for col in schema.RATE_COLUMNS if int(rec.get(f"n_{col}", 0)) > 0]
+        latest_oil, latest_gas = latest_by_source.get(src, (None, None))
         first_p = rec.get("first_period")
         last_p = rec.get("last_period")
         licence_label = conn.licence if conn else "Public open data"
@@ -991,9 +1177,10 @@ def sync_all_from_mirror(
 
     with src_base.open_client(client) as http:
         remote_manifest = mirror.fetch_manifest(http, mirror=resolved, revision=revision)
+        available = set(sources.available())
         synced: list[str] = []
         for src_name in sorted(remote_manifest.get("sources", {})):
-            if src_name not in sources.available():
+            if src_name not in available:
                 continue
             db.ingest(
                 src_name,
@@ -1001,6 +1188,7 @@ def sync_all_from_mirror(
                 mirror=resolved,
                 revision=revision,
                 client=http,
+                mirror_manifest=remote_manifest,
             )
             synced.append(src_name)
     return synced
@@ -1048,6 +1236,7 @@ def export_web(
         search_entries = _build_search_index(fields_summary, fac_summary, wells_gdf, stats["wells"])
         _atomic_write_json(search_dir / "index.json", search_entries)
 
+        pmtiles_path = target_dir / "tiles" / "ogprod.pmtiles"
         has_tiles = False
         if not skip_tiles:
             tippecanoe_bin = shutil.which("tippecanoe")
@@ -1056,13 +1245,15 @@ def export_web(
                     "tippecanoe not found on PATH; install Felt's tippecanoe or pass --skip-tiles"
                 )
             has_tiles = _build_pmtiles(
-                target_dir / "tiles" / "ogprod.pmtiles",
+                pmtiles_path,
                 fields_gdf=fields_gdf,
                 fac_gdf=fac_gdf,
                 wells_gdf=wells_gdf,
                 stats=stats,
                 tippecanoe_bin=tippecanoe_bin,
             )
+        if not has_tiles:
+            pmtiles_path.unlink(missing_ok=True)
 
         meta = _build_meta(
             db,

@@ -516,6 +516,7 @@ class Store:
         keep_raw: bool = False,
         files: Sequence[str | Path] | None = None,
         client: httpx2.Client | None = None,
+        mirror_manifest: dict[str, Any] | None = None,
         **options: Any,
     ) -> IngestSummary:
         """Download, normalize, or mirror-sync a source's production and spatial tables."""
@@ -544,6 +545,7 @@ class Store:
                 refresh=refresh,
                 keep_raw=keep_raw,
                 client=client,
+                mirror_manifest=mirror_manifest,
                 options=options,
             )
 
@@ -589,6 +591,7 @@ class Store:
         refresh: bool,
         keep_raw: bool,
         client: httpx2.Client | None,
+        mirror_manifest: dict[str, Any] | None,
         options: dict[str, Any],
     ) -> IngestSummary:
         if keep_raw or options:
@@ -606,6 +609,7 @@ class Store:
             geo_layers=geo_layers,
             refresh=refresh,
             client=client,
+            manifest=mirror_manifest,
         )
         src_entry["mirror"] = result.mirror
         src_entry["revision"] = result.revision
@@ -768,9 +772,34 @@ class Store:
                 counts[kind.value] = len(gdf)
         return counts
 
-    def production(self, **filters: Any) -> pd.DataFrame:
+    def production(
+        self,
+        *,
+        source: str | Iterable[str] | None = None,
+        entity_type: str | Iterable[str] | None = None,
+        entity_id: str | Iterable[str] | None = None,
+        field_id: str | Iterable[str] | None = None,
+        facility_id: str | Iterable[str] | None = None,
+        basin: str | Iterable[str] | None = None,
+        region: str | Iterable[str] | None = None,
+        environment: str | Iterable[str] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.DataFrame:
         """Query canonical production/injection rates."""
-        return load_production(root=self.root, **filters)
+        return load_production(
+            source=source,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            field_id=field_id,
+            facility_id=facility_id,
+            basin=basin,
+            region=region,
+            environment=environment,
+            start=start,
+            end=end,
+            root=self.root,
+        )
 
     def fields(self, *, source: str | None = None) -> gpd.GeoDataFrame:
         """Load field polygon GeoParquet table."""

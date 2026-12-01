@@ -262,7 +262,7 @@ def _check_production_values(table: pa.Table) -> None:
     if bad_types:
         raise SchemaError(f"invalid entity_type values: {sorted(bad_types)}")
 
-    if any(d.day != 1 for d in table.column("period").to_pylist()):
+    if any(d.day != 1 for d in table.column("period").unique().to_pylist()):
         raise SchemaError("'period' values must be the first day of the month (day == 1)")
 
     _check_finite_rates(table)

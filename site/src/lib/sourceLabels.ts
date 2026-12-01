@@ -60,6 +60,25 @@ export function formatSourceDisplayName(
   return `${base} (${qualifier})`;
 }
 
+/** True when a formatted display label already embeds the source's country code (e.g. "US (GoM)"). */
+export function hasCountryCodeInLabel(displayName: string, countryCode: string): boolean {
+  const code = countryCode.trim();
+  if (!code) return false;
+  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`, "i").test(displayName);
+}
+
+/** Format a source label with country code suffix only when not already present in the label. */
+export function formatSourceOptionLabel(
+  source: Pick<SourceMeta, "id" | "country" | "country_code">,
+  allSources?: readonly Pick<SourceMeta, "id" | "country">[],
+): string {
+  const display = formatSourceDisplayName(source, allSources);
+  const code = source.country_code?.trim();
+  if (!code || hasCountryCodeInLabel(display, code)) return display;
+  return `${display} (${code})`;
+}
+
 function extractYear(period: string | null | undefined): number | null {
   if (!period) return null;
   const year = Number.parseInt(period.slice(0, 4), 10);

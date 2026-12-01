@@ -520,6 +520,10 @@ class Source(ABC):
             f"see {self.docs_url}"
         )
 
+    def country_rollup_backfills(self) -> Mapping[str, Mapping[date, float]]:
+        """Optional ``{column: {period: rate}}`` overrides for the country monthly rollup."""
+        return {}
+
 
 _REGISTRY: dict[str, Source] = {}
 

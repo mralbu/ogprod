@@ -1,4 +1,4 @@
-import * as echarts from "echarts";
+import type { YAXisComponentOption } from "echarts";
 import type {
   ChartSeriesKey,
   KnownGap,
@@ -6,6 +6,7 @@ import type {
   SourceMeta,
   UnitSystem,
 } from "../types/data";
+import { echarts, type LineSeriesOption, type OgprodChartOption } from "./echarts";
 import { isDerivedSeries } from "../types/data";
 import { formatCountryName, formatSourceDisplayName } from "./sourceLabels";
 import {
@@ -101,7 +102,7 @@ function buildYAxisOption(
   axisIdx: number,
   totalAxes: number,
   unitMeta: (typeof UNIT_SYSTEMS)[number],
-): echarts.YAXisComponentOption {
+): YAXisComponentOption {
   const isRightAxis = axisIdx > 0;
   const rightOffset = axisIdx > 1 ? (axisIdx - 1) * RIGHT_AXIS_OFFSET_PX : 0;
 
@@ -123,7 +124,7 @@ function buildYAxisOption(
 
   const align = !isRightAxis ? "left" : rightOffset === 0 ? "right" : "left";
 
-  const axis: echarts.YAXisComponentOption = {
+  const axis: YAXisComponentOption = {
     type: "value",
     position: isRightAxis ? "right" : "left",
     ...(rightOffset > 0 ? { offset: rightOffset } : {}),
@@ -159,7 +160,7 @@ export function buildTimeSeriesOption({
   unitSystem,
   oilCapacityBpd,
   knownGaps = [],
-}: BuildTimeSeriesOptionParams): echarts.EChartsOption {
+}: BuildTimeSeriesOptionParams): OgprodChartOption {
   const unitMeta = UNIT_SYSTEMS.find((u) => u.id === unitSystem) ?? UNIT_SYSTEMS[0];
   const periods = rows.map((r) => r.p.slice(0, 7));
 
@@ -174,7 +175,7 @@ export function buildTimeSeriesOption({
 
   const gapsBySeries = mapGapsToSeries(activeProducts, knownGaps);
 
-  const series: echarts.SeriesOption[] = activeProducts.map((col) => {
+  const series: LineSeriesOption[] = activeProducts.map((col) => {
     const spec = getSeriesSpec(col);
     const yAxisIndex = groupToAxisIndex.get(spec.axisGroup) ?? 0;
     const decimals = col === "water_cut" ? 1 : 2;
@@ -183,7 +184,7 @@ export function buildTimeSeriesOption({
       return val === null ? null : Number(val.toFixed(decimals));
     });
 
-    const baseSeries: echarts.LineSeriesOption = {
+    const baseSeries: LineSeriesOption = {
       name: `${spec.shortLabel} (${unitLabelFor(col, unitSystem)})`,
       type: "line",
       yAxisIndex,
@@ -254,7 +255,7 @@ export function buildTimeSeriesOption({
     return baseSeries;
   });
 
-  const yAxis: echarts.YAXisComponentOption[] = activeGroups.map((group, idx) =>
+  const yAxis: YAXisComponentOption[] = activeGroups.map((group, idx) =>
     buildYAxisOption(group, idx, activeGroups.length, unitMeta),
   );
   if (yAxis.length === 0) {
@@ -467,13 +468,13 @@ export function buildSourceComparisonTable({
 export function buildSourceComparisonOption(
   table: SourceComparisonTable,
   unitSystem: UnitSystem,
-): echarts.EChartsOption {
+): OgprodChartOption {
   const unitMeta = UNIT_SYSTEMS.find((u) => u.id === unitSystem) ?? UNIT_SYSTEMS[0];
   const spec = getSeriesSpec(table.product);
   const periods = table.periods.map((p) => p.slice(0, 7));
   const yAxis = [buildYAxisOption(spec.axisGroup, 0, 1, unitMeta)];
 
-  const series: echarts.LineSeriesOption[] = table.series.map((item) => ({
+  const series: LineSeriesOption[] = table.series.map((item) => ({
     name: item.label,
     type: "line",
     yAxisIndex: 0,

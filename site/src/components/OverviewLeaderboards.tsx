@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { type KeyboardEvent, useMemo, useState } from "react";
 import { formatCountryName } from "../lib/sourceLabels";
 import { convertRate, formatCompactNumber, formatPercent, unitLabelFor } from "../lib/units";
 import type {
@@ -21,6 +21,13 @@ interface OverviewLeaderboardsProps {
   facilitiesSummary: FacilitySummary[];
   basinMonthly: Record<string, Record<string, MonthlyPoint[]>>;
   onSelectEntity: (sel: EntitySelection) => void;
+}
+
+function handleRowKeyDown(e: KeyboardEvent<HTMLTableRowElement>, onActivate: () => void): void {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    onActivate();
+  }
 }
 
 export function OverviewLeaderboards({
@@ -71,7 +78,7 @@ export function OverviewLeaderboards({
   return (
     <div className="rounded-lg border border-slate-200/90 bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 px-3.5 pt-2">
-        <div className="flex gap-4">
+        <div role="tablist" aria-label="Overview leaderboards" className="flex gap-4">
           {(
             [
               ["fields", "Top Fields"],
@@ -82,6 +89,8 @@ export function OverviewLeaderboards({
             <button
               key={key}
               type="button"
+              role="tab"
+              aria-selected={tab === key}
               onClick={() => setTab(key)}
               className={`border-b-2 pb-2 text-xs font-medium transition-colors ${
                 tab === key
@@ -95,7 +104,7 @@ export function OverviewLeaderboards({
         </div>
       </div>
 
-      <div className="max-h-72 overflow-y-auto">
+      <div role="tabpanel" className="max-h-72 overflow-y-auto">
         {tab === "fields" && (
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-slate-50 text-[11px] text-slate-500">
@@ -109,36 +118,40 @@ export function OverviewLeaderboards({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredFields.map((f) => (
-                <tr
-                  key={`${f.source}:${f.field_id}`}
-                  onClick={() =>
-                    onSelectEntity({
-                      kind: "field",
-                      source: f.source,
-                      id: f.field_id,
-                      name: f.field_name,
-                      lon: f.lon ?? undefined,
-                      lat: f.lat ?? undefined,
-                    })
-                  }
-                  className="cursor-pointer hover:bg-slate-50"
-                >
-                  <td className="px-3.5 py-2 font-medium text-slate-900">
-                    {f.field_name}
-                    <span className="ml-1.5 text-[10px] font-normal text-slate-400">
-                      {formatCountryName(f.source, sources)}
-                    </span>
-                  </td>
-                  <td className="px-2 py-2 text-slate-500">{f.basin ?? f.region ?? "—"}</td>
-                  <td className="font-tabular px-2 py-2 text-right text-slate-800">
-                    {formatCompactNumber(convertRate(f.latest_oil_bpd, "oil_prod", unitSystem))}
-                  </td>
-                  <td className="font-tabular px-3.5 py-2 text-right text-slate-500">
-                    {f.cum_oil_mmbbl !== null ? `${f.cum_oil_mmbbl.toFixed(1)}M` : "—"}
-                  </td>
-                </tr>
-              ))}
+              {filteredFields.map((f) => {
+                const selectField = () =>
+                  onSelectEntity({
+                    kind: "field",
+                    source: f.source,
+                    id: f.field_id,
+                    name: f.field_name,
+                    lon: f.lon ?? undefined,
+                    lat: f.lat ?? undefined,
+                  });
+                return (
+                  <tr
+                    key={`${f.source}:${f.field_id}`}
+                    tabIndex={0}
+                    onClick={selectField}
+                    onKeyDown={(e) => handleRowKeyDown(e, selectField)}
+                    className="cursor-pointer hover:bg-slate-50 focus-visible:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-700"
+                  >
+                    <td className="px-3.5 py-2 font-medium text-slate-900">
+                      {f.field_name}
+                      <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                        {formatCountryName(f.source, sources)}
+                      </span>
+                    </td>
+                    <td className="px-2 py-2 text-slate-500">{f.basin ?? f.region ?? "—"}</td>
+                    <td className="font-tabular px-2 py-2 text-right text-slate-800">
+                      {formatCompactNumber(convertRate(f.latest_oil_bpd, "oil_prod", unitSystem))}
+                    </td>
+                    <td className="font-tabular px-3.5 py-2 text-right text-slate-500">
+                      {f.cum_oil_mmbbl !== null ? `${f.cum_oil_mmbbl.toFixed(1)}M` : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -156,40 +169,46 @@ export function OverviewLeaderboards({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredFacilities.map((fac) => (
-                <tr
-                  key={`${fac.source}:${fac.facility_id}`}
-                  onClick={() =>
-                    onSelectEntity({
-                      kind: "facility",
-                      source: fac.source,
-                      id: fac.facility_id,
-                      name: fac.facility_name,
-                      lon: fac.lon ?? undefined,
-                      lat: fac.lat ?? undefined,
-                    })
-                  }
-                  className="cursor-pointer hover:bg-slate-50"
-                >
-                  <td className="px-3.5 py-2 font-medium text-slate-900">
-                    {fac.facility_name}
-                    <span className="ml-1.5 text-[10px] font-normal text-slate-400">
-                      {formatCountryName(fac.source, sources)}
-                    </span>
-                  </td>
-                  <td className="font-tabular px-2 py-2 text-right text-slate-800">
-                    {formatCompactNumber(convertRate(fac.latest_oil_bpd, "oil_prod", unitSystem))}
-                  </td>
-                  <td className="font-tabular px-2 py-2 text-right text-slate-500">
-                    {formatCompactNumber(
-                      convertRate(fac.oil_capacity_bpd, "oil_prod", unitSystem),
-                    )}
-                  </td>
-                  <td className="font-tabular px-3.5 py-2 text-right font-medium text-cyan-800">
-                    {formatPercent(fac.oil_utilization)}
-                  </td>
-                </tr>
-              ))}
+              {filteredFacilities.map((fac) => {
+                const selectFacility = () =>
+                  onSelectEntity({
+                    kind: "facility",
+                    source: fac.source,
+                    id: fac.facility_id,
+                    name: fac.facility_name,
+                    lon: fac.lon ?? undefined,
+                    lat: fac.lat ?? undefined,
+                  });
+                return (
+                  <tr
+                    key={`${fac.source}:${fac.facility_id}`}
+                    tabIndex={0}
+                    onClick={selectFacility}
+                    onKeyDown={(e) => handleRowKeyDown(e, selectFacility)}
+                    className="cursor-pointer hover:bg-slate-50 focus-visible:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-700"
+                  >
+                    <td className="px-3.5 py-2 font-medium text-slate-900">
+                      {fac.facility_name}
+                      <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                        {formatCountryName(fac.source, sources)}
+                      </span>
+                    </td>
+                    <td className="font-tabular px-2 py-2 text-right text-slate-800">
+                      {formatCompactNumber(
+                        convertRate(fac.latest_oil_bpd, "oil_prod", unitSystem),
+                      )}
+                    </td>
+                    <td className="font-tabular px-2 py-2 text-right text-slate-500">
+                      {formatCompactNumber(
+                        convertRate(fac.oil_capacity_bpd, "oil_prod", unitSystem),
+                      )}
+                    </td>
+                    <td className="font-tabular px-3.5 py-2 text-right font-medium text-cyan-800">
+                      {formatPercent(fac.oil_utilization)}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -209,26 +228,30 @@ export function OverviewLeaderboards({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {basinRows.map((b) => (
-                <tr
-                  key={`${b.source}:${b.basin}`}
-                  onClick={() =>
-                    onSelectEntity({ kind: "basin", source: b.source, basin: b.basin })
-                  }
-                  className="cursor-pointer hover:bg-slate-50"
-                >
-                  <td className="px-3.5 py-2 font-medium text-slate-900">{b.basin}</td>
-                  <td className="px-2 py-2 text-slate-500">
-                    {formatCountryName(b.source, sources)}
-                  </td>
-                  <td className="font-tabular px-2 py-2 text-right text-slate-800">
-                    {formatCompactNumber(convertRate(b.latestOil, "oil_prod", unitSystem))}
-                  </td>
-                  <td className="font-tabular px-3.5 py-2 text-right text-slate-600">
-                    {formatCompactNumber(convertRate(b.latestGas, "gas_prod", unitSystem))}
-                  </td>
-                </tr>
-              ))}
+              {basinRows.map((b) => {
+                const selectBasin = () =>
+                  onSelectEntity({ kind: "basin", source: b.source, basin: b.basin });
+                return (
+                  <tr
+                    key={`${b.source}:${b.basin}`}
+                    tabIndex={0}
+                    onClick={selectBasin}
+                    onKeyDown={(e) => handleRowKeyDown(e, selectBasin)}
+                    className="cursor-pointer hover:bg-slate-50 focus-visible:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-700"
+                  >
+                    <td className="px-3.5 py-2 font-medium text-slate-900">{b.basin}</td>
+                    <td className="px-2 py-2 text-slate-500">
+                      {formatCountryName(b.source, sources)}
+                    </td>
+                    <td className="font-tabular px-2 py-2 text-right text-slate-800">
+                      {formatCompactNumber(convertRate(b.latestOil, "oil_prod", unitSystem))}
+                    </td>
+                    <td className="font-tabular px-3.5 py-2 text-right text-slate-600">
+                      {formatCompactNumber(convertRate(b.latestGas, "gas_prod", unitSystem))}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

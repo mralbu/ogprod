@@ -250,6 +250,8 @@ def _audit_env_series(
 def _audit_monthly_continuity(
     con: duckdb.DuckDBPyConnection, selected: list[str]
 ) -> list[AuditFinding]:
+    if not selected:
+        return []
     df = con.execute(
         """
         SELECT source,
@@ -258,18 +260,17 @@ def _audit_monthly_continuity(
                sum(coalesce(CAST(oil_prod AS DOUBLE), 0.0)) AS oil,
                sum(coalesce(CAST(gas_prod AS DOUBLE), 0.0)) AS gas
         FROM production
+        WHERE list_contains(?, source)
         GROUP BY 1, 2, 3
         ORDER BY 1, 2, 3
-        """
+        """,
+        [selected],
     ).df()
     if df.empty:
         return []
-    selected_set = set(selected)
     findings: list[AuditFinding] = []
     for src_val, src_grp in df.groupby("source", sort=True):
         src = str(src_val)
-        if src not in selected_set:
-            continue
         source_last = _to_date(src_grp["period"].max())
         for env_val, env_grp in src_grp.groupby("env", sort=True):
             findings.extend(_audit_env_series(src, str(env_val), env_grp, source_last))
@@ -283,15 +284,24 @@ def _audit_staleness(
     reference_date: date,
     stale_months: int,
 ) -> list[AuditFinding]:
-    df = con.execute("SELECT source, max(period) AS last_p FROM production GROUP BY 1").df()
+    if not selected:
+        return []
+    df = con.execute(
+        """
+        SELECT source, max(period) AS last_p
+        FROM production
+        WHERE list_contains(?, source)
+        GROUP BY 1
+        """,
+        [selected],
+    ).df()
     if df.empty:
         return []
-    selected_set = set(selected)
     ref_idx = _month_index(reference_date)
     findings: list[AuditFinding] = []
     for rec in df.to_dict("records"):
         src = str(rec["source"])
-        if src not in selected_set or pd.isna(rec["last_p"]):
+        if pd.isna(rec["last_p"]):
             continue
         last_d = _to_date(rec["last_p"])
         lag = ref_idx - _month_index(last_d)
@@ -308,12 +318,18 @@ def _audit_staleness(
 
 
 def _audit_join_coverage(con: duckdb.DuckDBPyConnection, selected: list[str]) -> list[AuditFinding]:
-    selected_set = set(selected)
+    if not selected:
+        return []
     findings: list[AuditFinding] = []
 
     field_df = con.execute(
         """
-        WITH f_cnt AS (SELECT source, count(*) AS n FROM fields GROUP BY 1),
+        WITH f_cnt AS (
+                 SELECT source, count(*) AS n
+                 FROM fields
+                 WHERE list_contains(?, source)
+                 GROUP BY 1
+             ),
              p AS (
                  SELECT p.source,
                         sum(coalesce(CAST(p.oil_prod AS DOUBLE), 0.0)) AS total_oil,
@@ -322,18 +338,17 @@ def _audit_join_coverage(con: duckdb.DuckDBPyConnection, selected: list[str]) ->
                             AS matched_oil
                  FROM production p
                  LEFT JOIN fields f ON p.source = f.source AND p.field_id = f.field_id
-                 WHERE p.field_id <> ''
+                 WHERE p.field_id <> '' AND list_contains(?, p.source)
                  GROUP BY 1
              )
         SELECT p.source, f_cnt.n AS geo_rows, p.total_oil, p.matched_oil
         FROM p JOIN f_cnt ON p.source = f_cnt.source
         WHERE f_cnt.n > 0 AND p.total_oil > 0
-        """
+        """,
+        [selected, selected],
     ).df()
     for rec in field_df.to_dict("records"):
         src = str(rec["source"])
-        if src not in selected_set:
-            continue
         pct = 100.0 * float(rec["matched_oil"]) / float(rec["total_oil"])
         if pct < _MIN_FIELD_OIL_JOIN_PCT:
             findings.append(
@@ -348,7 +363,12 @@ def _audit_join_coverage(con: duckdb.DuckDBPyConnection, selected: list[str]) ->
 
     well_df = con.execute(
         """
-        WITH w_cnt AS (SELECT source, count(*) AS n FROM wells GROUP BY 1),
+        WITH w_cnt AS (
+                 SELECT source, count(*) AS n
+                 FROM wells
+                 WHERE list_contains(?, source)
+                 GROUP BY 1
+             ),
              p AS (
                  SELECT p.source,
                         sum(coalesce(CAST(p.oil_prod AS DOUBLE), 0.0)) AS total_oil,
@@ -357,18 +377,17 @@ def _audit_join_coverage(con: duckdb.DuckDBPyConnection, selected: list[str]) ->
                             AS matched_oil
                  FROM production p
                  LEFT JOIN wells w ON p.source = w.source AND p.entity_id = w.well_id
-                 WHERE p.entity_type = 'well'
+                 WHERE p.entity_type = 'well' AND list_contains(?, p.source)
                  GROUP BY 1
              )
         SELECT p.source, w_cnt.n AS geo_rows, p.total_oil, p.matched_oil
         FROM p JOIN w_cnt ON p.source = w_cnt.source
         WHERE w_cnt.n > 0 AND p.total_oil > 0
-        """
+        """,
+        [selected, selected],
     ).df()
     for rec in well_df.to_dict("records"):
         src = str(rec["source"])
-        if src not in selected_set:
-            continue
         pct = 100.0 * float(rec["matched_oil"]) / float(rec["total_oil"])
         if pct < _MIN_WELL_OIL_JOIN_PCT:
             findings.append(
@@ -455,19 +474,27 @@ def _register_healthy_views(
     con: duckdb.DuckDBPyConnection,
     root: Path,
     excluded: set[Path],
+    selected: list[str] | None = None,
 ) -> None:
     prod_files = [
-        f for f in store._production_files(root, None, None, None) if f.resolve() not in excluded
+        f
+        for f in store._production_files(root, selected, None, None)
+        if f.resolve() not in excluded
     ]
     if prod_files:
         con.register("production", con.read_parquet([str(f) for f in prod_files]))
     else:
         con.register("production", schema.empty_production())
 
+    selected_set = set(selected) if selected is not None else None
     for kind in schema.GeoKind:
         folder = store.store_dir(root) / "geo" / kind.value
         geo_files = (
-            [f for f in sorted(folder.glob("*.parquet")) if f.resolve() not in excluded]
+            [
+                f
+                for f in sorted(folder.glob("*.parquet"))
+                if (selected_set is None or f.stem in selected_set) and f.resolve() not in excluded
+            ]
             if folder.exists()
             else []
         )
@@ -498,7 +525,7 @@ def audit_store(
     findings.extend(geo_findings)
 
     with duckdb.connect() as con:
-        _register_healthy_views(con, base_root, bad_prod | bad_geo)
+        _register_healthy_views(con, base_root, bad_prod | bad_geo, selected)
         findings.extend(_audit_monthly_continuity(con, selected))
         findings.extend(
             _audit_staleness(con, selected, reference_date=ref_date, stale_months=stale_months)

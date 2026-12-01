@@ -318,3 +318,31 @@ def test_shared_base_post_retry_and_arcgis_pagination(tmp_path: Path) -> None:
             max_pages=2,
             label="Test",
         )
+
+
+def test_audit_store_source_filter_skips_unrelated_corrupt_partitions(tmp_path: Path) -> None:
+    table = base.build_production_table(
+        source="norway",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(["1", "1"]),
+        entity_name=pd.Series(["TROLL", "TROLL"]),
+        period=pd.Series([date(2026, 8, 1), date(2026, 9, 1)]),
+        field_id=pd.Series(["1", "1"]),
+        field_name=pd.Series(["TROLL", "TROLL"]),
+        environment=pd.Series(["offshore", "offshore"]),
+        rates={"oil_prod": pd.Series([1000.0, 1100.0]), "gas_prod": pd.Series([500.0, 520.0])},
+    )
+    write_production(table, root=tmp_path)
+
+    # Plant corrupt production and geo files for an unrelated source.
+    bad_prod = tmp_path / "store" / "production" / "source=brazil" / "year=2026" / "data.parquet"
+    bad_prod.parent.mkdir(parents=True, exist_ok=True)
+    bad_prod.write_bytes(b"corrupt unrelated parquet")
+    bad_geo = tmp_path / "store" / "geo" / "fields" / "brazil.parquet"
+    bad_geo.parent.mkdir(parents=True, exist_ok=True)
+    bad_geo.write_bytes(b"corrupt unrelated geo")
+
+    report = audit.audit_store(tmp_path, source="norway", reference_date=date(2026, 10, 1))
+    assert report.ok
+    assert report.sources == ("norway",)
+    assert report.findings == ()

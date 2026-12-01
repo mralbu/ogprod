@@ -144,3 +144,47 @@ def test_normalize_key_handles_missing_scalars_and_series_map() -> None:
 
     series = pd.Series(["Búzios", pd.NA, "", "  Forties  "], dtype="string")
     assert series.map(schema.normalize_key).tolist() == ["BUZIOS", "", "", "FORTIES"]
+
+
+@given(
+    months=st.lists(
+        st.tuples(
+            st.integers(min_value=1990, max_value=2026), st.integers(min_value=1, max_value=12)
+        ),
+        min_size=1,
+        max_size=12,
+    ),
+    bad_day=st.integers(min_value=2, max_value=28),
+)
+def test_validate_production_day_one_check_with_repeated_periods(
+    months: list[tuple[int, int]], bad_day: int
+) -> None:
+    from datetime import date
+
+    import pandas as pd
+
+    from ogprod.sources import base
+
+    valid_periods = [date(y, m, 1) for y, m in months]
+    n = len(valid_periods)
+    ids = [f"E{i}" for i in range(n)]
+    table = base.build_production_table(
+        source="norway",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(ids),
+        entity_name=pd.Series(ids),
+        period=pd.Series(valid_periods),
+        rates={"oil_prod": pd.Series([100.0] * n)},
+    )
+    assert table.num_rows == n
+
+    bad_periods = [*valid_periods[:-1], date(months[-1][0], months[-1][1], bad_day)]
+    with pytest.raises(schema.SchemaError, match="day == 1"):
+        base.build_production_table(
+            source="norway",
+            entity_type=schema.EntityType.FIELD,
+            entity_id=pd.Series(ids),
+            entity_name=pd.Series(ids),
+            period=pd.Series(bad_periods),
+            rates={"oil_prod": pd.Series([100.0] * n)},
+        )

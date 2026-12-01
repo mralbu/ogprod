@@ -87,6 +87,11 @@ export function DashboardHeader({
               {selection.liftMethod ? ` · ${selection.liftMethod}` : ""}
             </>
           )}
+          {selection.kind === "basin" && (
+            <>
+              {formatCountryName(selection.source, activeSourcesMeta)} · Basin / Area aggregate
+            </>
+          )}
           {selection.kind === "overview" && <>{formatOverviewSubtitle(activeSourcesMeta)}</>}
         </p>
       </div>

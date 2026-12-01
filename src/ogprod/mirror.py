@@ -361,14 +361,19 @@ def sync_source(
     geo_layers: bool = True,
     refresh: bool = False,
     client: httpx2.Client | None = None,
+    manifest: dict[str, Any] | None = None,
 ) -> MirrorSyncResult:
     """Sync one source's Parquet partitions and GeoParquet layers from a v2 mirror."""
     resolved = resolve_mirror(mirror)
     years = normalize_years(year)
 
     with base.open_client(client) as http:
-        manifest = fetch_manifest(http, mirror=resolved, revision=revision)
-        sources_map = manifest["sources"]
+        resolved_manifest = (
+            validate_manifest(manifest)
+            if manifest is not None
+            else fetch_manifest(http, mirror=resolved, revision=revision)
+        )
+        sources_map = resolved_manifest["sources"]
         if source not in sources_map:
             avail = ", ".join(sorted(sources_map)) or "(none)"
             raise MirrorError(f"source {source!r} not found in mirror {resolved!r}; found: {avail}")

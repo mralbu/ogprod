@@ -1,5 +1,5 @@
-import * as echarts from "echarts";
 import { useEffect, useRef } from "react";
+import { echarts } from "../lib/echarts";
 import type { MonthlyPoint } from "../types/data";
 
 interface UtilizationChartProps {

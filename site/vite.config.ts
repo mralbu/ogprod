@@ -50,15 +50,20 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          maplibre: ["maplibre-gl", "pmtiles"],
-          echarts: ["echarts"],
+        manualChunks(id) {
+          if (id.includes("node_modules/maplibre-gl") || id.includes("node_modules/pmtiles")) {
+            return "maplibre";
+          }
+          if (id.includes("node_modules/echarts") || id.includes("node_modules/zrender")) {
+            return "echarts";
+          }
+          return undefined;
         },
       },
     },
   },
   test: {
     environment: "node",
-    include: ["src/__tests__/**/*.test.ts"],
+    include: ["src/__tests__/**/*.test.{ts,tsx}"],
   },
 });

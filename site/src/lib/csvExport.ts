@@ -2,11 +2,21 @@ import type { ChartSeriesKey, MonthlyPoint, UnitSystem } from "../types/data";
 import type { SourceComparisonTable } from "./timeSeriesOption";
 import { computeSeriesValue, getSeriesSpec, unitLabelFor } from "./units";
 
-function escapeCsvCell(value: string): string {
-  if (value.includes(",") || value.includes('"') || value.includes("\n")) {
-    return `"${value.replaceAll('"', '""')}"`;
+const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+const PLAIN_NUMBER_RE = /^-?\d+(?:\.\d+)?$/;
+
+export function escapeCsvCell(value: string): string {
+  const safe =
+    FORMULA_PREFIX_RE.test(value) && !PLAIN_NUMBER_RE.test(value) ? `'${value}` : value;
+  if (
+    safe.includes(",") ||
+    safe.includes('"') ||
+    safe.includes("\n") ||
+    safe.includes("\r")
+  ) {
+    return `"${safe.replaceAll('"', '""')}"`;
   }
-  return value;
+  return safe;
 }
 
 export function buildSeriesCsv(
@@ -61,5 +71,5 @@ export function downloadCsv(filename: string, csvContent: string): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
