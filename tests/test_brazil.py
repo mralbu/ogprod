@@ -793,7 +793,7 @@ def test_brazil_geo_reconciles_eco_annexations_wells_and_facilities(tmp_path: Pa
     frac=st.integers(min_value=0, max_value=99),
     milli=st.integers(min_value=0, max_value=999),
 )
-def test_parse_br_number_handles_brazilian_and_iso_decimals(
+def test_parse_br_number_handles_brazilian_and_iso_columns_without_1000x_shift(
     whole: int, frac: int, milli: int
 ) -> None:
     import pandas as pd
@@ -803,15 +803,27 @@ def test_parse_br_number_handles_brazilian_and_iso_decimals(
     iso_str = f"{whole}.{frac:02d}"
     zero_milli = f"0.{milli:03d}"
     neg_zero_milli = f"-0.{milli:03d}"
-    parsed = brazil.parse_br_number(
-        pd.Series([br_str, iso_str, f"{whole}.0", "1.900", zero_milli, neg_zero_milli])
+
+    br_col = brazil.parse_br_number(pd.Series([br_str, "12.345", "1.900"]))
+    assert br_col.iloc[0] == pytest.approx(expected)
+    assert br_col.iloc[1] == pytest.approx(12_345.0)
+    assert br_col.iloc[2] == pytest.approx(1_900.0)
+
+    iso_col = brazil.parse_br_number(
+        pd.Series([iso_str, f"{whole}.0", "12.345", zero_milli, neg_zero_milli])
     )
-    assert parsed.iloc[0] == pytest.approx(expected)
-    assert parsed.iloc[1] == pytest.approx(expected)
-    assert parsed.iloc[2] == pytest.approx(float(whole))
-    assert parsed.iloc[3] == pytest.approx(1900.0)
-    assert parsed.iloc[4] == pytest.approx(milli / 1000.0)
-    assert parsed.iloc[5] == pytest.approx(-milli / 1000.0)
+    assert iso_col.iloc[0] == pytest.approx(expected)
+    assert iso_col.iloc[1] == pytest.approx(float(whole))
+    assert iso_col.iloc[2] == pytest.approx(12.345)
+    assert iso_col.iloc[3] == pytest.approx(milli / 1000.0)
+    assert iso_col.iloc[4] == pytest.approx(-milli / 1000.0)
+
+    assert brazil.parse_br_number(pd.Series(["12.345"])).iloc[0] == pytest.approx(12.345)
+    assert brazil.parse_br_number(pd.Series(["12.345"]), locale="br").iloc[0] == pytest.approx(
+        12_345.0
+    )
+    with pytest.raises(ValueError, match="mixed"):
+        brazil.parse_br_number(pd.Series(["1.234,56", "12.5"]))
 
 
 def test_brazil_rejects_null_island_and_out_of_bounds_coords_and_retries_wells_discovery(

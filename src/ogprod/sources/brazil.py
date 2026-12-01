@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import MappingProxyType
+from typing import Literal
 
 import geopandas as gpd
 import httpx2
@@ -287,28 +288,52 @@ def _norm_header(name: str) -> str:
     return re.sub(r"\s+", " ", ascii_text).strip().lower()
 
 
-_BR_THOUSANDS_INT_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:\.\d{3})+$")
+def _detect_brazil_table_locale(
+    series_list: list[pd.Series],
+    *,
+    default: Literal["eu", "iso"] = "iso",
+) -> Literal["br", "iso"]:
+    tokens: list[str] = []
+    for s in series_list:
+        if pd.api.types.is_numeric_dtype(s):
+            continue
+        cleaned = s.astype("string").str.replace("\xa0", "", regex=False).str.strip()
+        non_empty = cleaned.loc[cleaned.notna() & (cleaned != "")]
+        if len(non_empty) > 0:
+            tokens.extend(str(v) for v in non_empty.unique())
+    detected = base.detect_number_locale(tokens, default=default)
+    return "br" if detected == "eu" else "iso"
 
 
-def _clean_br_number_str(val: object) -> str | None:
-    if val is None or pd.isna(val):
-        return None
-    s = str(val).strip()
-    if not s:
-        return None
-    if "," in s:
-        return s.replace(".", "").replace(",", ".")
-    if _BR_THOUSANDS_INT_RE.match(s):
-        return s.replace(".", "")
-    return s
+def parse_br_number(
+    series: pd.Series,
+    *,
+    locale: Literal["auto", "br", "iso"] = "auto",
+) -> pd.Series:
+    """Parse a Brazilian (dot thousands, comma decimal) or ISO decimal column to float64.
 
-
-def parse_br_number(series: pd.Series) -> pd.Series:
-    """Parse Brazilian (dot thousands, comma decimal) or ISO decimal strings to float64."""
+    Format is inferred once across the whole column (never value-by-value) so a token
+    like ``"12.345"`` is not inflated 1000x in an ISO column or shrunk in a BR column.
+    """
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce")
-    cleaned = series.map(_clean_br_number_str)
-    return pd.to_numeric(cleaned, errors="coerce")
+    cleaned = series.astype("string").str.replace("\xa0", "", regex=False).str.strip()
+    if locale == "auto":
+        non_empty = cleaned.loc[cleaned.notna() & (cleaned != "")]
+        resolved = base.detect_number_locale(non_empty.unique().tolist(), default="iso")
+    elif locale == "br":
+        resolved = "eu"
+    elif locale == "iso":
+        resolved = "iso"
+    else:
+        raise ValueError(f"locale must be 'auto', 'br', or 'iso', got {locale!r}")
+
+    normalized = (
+        cleaned.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+        if resolved == "eu"
+        else cleaned.str.replace(",", "", regex=False)
+    )
+    return pd.to_numeric(normalized, errors="coerce")
 
 
 def parse_dms_coord(value: str | float | None) -> float | None:
@@ -469,8 +494,23 @@ def _compute_anp_rates(
     liq = units.BBL_PER_M3 / days
     gas = 1.0 / days
 
+    rate_keys = (
+        "producao de oleo (m3)",
+        "producao de condensado (m3)",
+        "producao de gas associado (mm3)",
+        "producao de gas nao associado (mm3)",
+        "producao de agua (m3)",
+        "injecao de agua para recuperacao secundaria (m3)",
+        "injecao de agua para descarte (m3)",
+        "injecao de gas (mm3)",
+        "injecao de gas carbonico (mm3)",
+    )
+    table_locale = _detect_brazil_table_locale(
+        [frame[cols[k]] for k in rate_keys if k in cols], default="eu"
+    )
+
     def col_num(key: str) -> pd.Series | None:
-        return parse_br_number(frame[cols[key]]) if key in cols else None
+        return parse_br_number(frame[cols[key]], locale=table_locale) if key in cols else None
 
     oil_v = col_num("producao de oleo (m3)")
     cond_v = col_num("producao de condensado (m3)")

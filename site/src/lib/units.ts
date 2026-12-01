@@ -155,6 +155,7 @@ export interface UnitSystemMeta {
   liquidUnit: string;
   gasUnit: string;
   gorUnit: string;
+  cumOilUnit: string;
 }
 
 export const UNIT_SYSTEMS: readonly UnitSystemMeta[] = [
@@ -164,6 +165,7 @@ export const UNIT_SYSTEMS: readonly UnitSystemMeta[] = [
     liquidUnit: "bbl/d",
     gasUnit: "10³ m³/d",
     gorUnit: "m³/m³",
+    cumOilUnit: "MMbbl",
   },
   {
     id: "oilfield_mmcf",
@@ -171,6 +173,7 @@ export const UNIT_SYSTEMS: readonly UnitSystemMeta[] = [
     liquidUnit: "bbl/d",
     gasUnit: "MMcf/d",
     gorUnit: "scf/bbl",
+    cumOilUnit: "MMbbl",
   },
   {
     id: "metric_m3",
@@ -178,8 +181,40 @@ export const UNIT_SYSTEMS: readonly UnitSystemMeta[] = [
     liquidUnit: "m³/d",
     gasUnit: "10³ m³/d",
     gorUnit: "m³/m³",
+    cumOilUnit: "Mm³",
   },
 ] as const;
+
+export function cumOilUnitLabel(unitSystem: UnitSystem): string {
+  const meta = UNIT_SYSTEMS.find((u) => u.id === unitSystem) ?? UNIT_SYSTEMS[0];
+  return meta.cumOilUnit;
+}
+
+/** Convert canonical cumulative oil (MMbbl) to the target unit system (MMbbl or Mm³). */
+export function convertCumOil(
+  mmbbl: number | null | undefined,
+  unitSystem: UnitSystem,
+): number | null {
+  if (mmbbl === null || mmbbl === undefined || !Number.isFinite(mmbbl)) {
+    return null;
+  }
+  return unitSystem === "metric_m3" ? mmbbl * M3_PER_BBL : mmbbl;
+}
+
+export function formatCumOil(
+  mmbbl: number | null | undefined,
+  unitSystem: UnitSystem,
+  compact = false,
+): string {
+  const converted = convertCumOil(mmbbl, unitSystem);
+  if (converted === null) {
+    return "—";
+  }
+  if (compact) {
+    return `${converted.toFixed(1)}M`;
+  }
+  return `${converted.toFixed(1)} ${cumOilUnitLabel(unitSystem)}`;
+}
 
 export function unitLabelFor(column: ChartSeriesKey, unitSystem: UnitSystem): string {
   const meta = UNIT_SYSTEMS.find((u) => u.id === unitSystem) ?? UNIT_SYSTEMS[0];

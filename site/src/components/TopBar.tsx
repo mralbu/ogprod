@@ -297,9 +297,14 @@ export function TopBar({
               className="absolute left-0 right-0 top-full z-40 mt-1.5 max-h-80 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
             >
               {loadingIndex ? (
-                <div className="px-3 py-2.5 text-xs text-slate-500">Loading search index…</div>
+                <div role="status" aria-live="polite" className="px-3 py-2.5 text-xs text-slate-500">
+                  Loading search index…
+                </div>
               ) : indexError ? (
-                <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs text-red-700">
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs text-red-700"
+                >
                   <span>Unable to load search index.</span>
                   <button
                     type="button"
@@ -310,7 +315,9 @@ export function TopBar({
                   </button>
                 </div>
               ) : results.length === 0 ? (
-                <div className="px-3 py-2.5 text-xs text-slate-500">No matching entities.</div>
+                <div role="status" aria-live="polite" className="px-3 py-2.5 text-xs text-slate-500">
+                  No matching entities.
+                </div>
               ) : (
                 results.map((entry, idx) => (
                   <button

@@ -1,6 +1,13 @@
 import { type KeyboardEvent, useMemo, useState } from "react";
 import { formatCountryName } from "../lib/sourceLabels";
-import { convertRate, formatCompactNumber, formatPercent, unitLabelFor } from "../lib/units";
+import {
+  convertRate,
+  cumOilUnitLabel,
+  formatCompactNumber,
+  formatCumOil,
+  formatPercent,
+  unitLabelFor,
+} from "../lib/units";
 import type {
   EntitySelection,
   FacilitySummary,
@@ -58,17 +65,29 @@ export function OverviewLeaderboards({
   );
 
   const basinRows = useMemo(() => {
+    const latestPeriodBySource = new Map<string, string>();
+    for (const s of sources) {
+      if (s.last_period) latestPeriodBySource.set(s.id, s.last_period);
+    }
     const list: { source: string; basin: string; latestOil: number | null; latestGas: number | null }[] = [];
     for (const [src, basins] of Object.entries(basinMonthly)) {
       if (activeSource !== null && src !== activeSource) continue;
+      let srcLastPeriod = latestPeriodBySource.get(src) ?? null;
+      if (!srcLastPeriod) {
+        for (const pts of Object.values(basins)) {
+          const p = pts.length ? pts[pts.length - 1].p : null;
+          if (p && (!srcLastPeriod || p > srcLastPeriod)) srcLastPeriod = p;
+        }
+      }
       for (const [basin, pts] of Object.entries(basins)) {
         if (!pts.length) continue;
         const last = pts[pts.length - 1];
+        const isCurrent = !srcLastPeriod || last.p === srcLastPeriod;
         list.push({
           source: src,
           basin,
-          latestOil: last.oil_prod ?? null,
-          latestGas: last.gas_prod ?? null,
+          latestOil: isCurrent ? (last.oil_prod ?? null) : null,
+          latestGas: isCurrent ? (last.gas_prod ?? null) : null,
         });
       }
     }
@@ -80,7 +99,7 @@ export function OverviewLeaderboards({
           a.basin.localeCompare(b.basin),
       )
       .slice(0, 25);
-  }, [basinMonthly, activeSource]);
+  }, [basinMonthly, activeSource, sources]);
 
   return (
     <div className="rounded-lg border border-slate-200/90 bg-white">
@@ -128,7 +147,9 @@ export function OverviewLeaderboards({
                 <th className="px-2 py-2 text-right font-medium">
                   Oil ({unitLabelFor("oil_prod", unitSystem)})
                 </th>
-                <th className="px-3.5 py-2 text-right font-medium">Cum. Oil</th>
+                <th className="px-3.5 py-2 text-right font-medium">
+                  Cum. Oil ({cumOilUnitLabel(unitSystem)})
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -152,7 +173,9 @@ export function OverviewLeaderboards({
                   return (
                     <tr
                       key={`${f.source}:${f.field_id}`}
+                      role="button"
                       tabIndex={0}
+                      aria-label={`Inspect field ${f.field_name}`}
                       onClick={selectField}
                       onKeyDown={(e) => handleRowKeyDown(e, selectField)}
                       className="cursor-pointer hover:bg-slate-50 focus-visible:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-700"
@@ -168,7 +191,7 @@ export function OverviewLeaderboards({
                         {formatCompactNumber(convertRate(f.latest_oil_bpd, "oil_prod", unitSystem))}
                       </td>
                       <td className="font-tabular px-3.5 py-2 text-right text-slate-500">
-                        {f.cum_oil_mmbbl !== null ? `${f.cum_oil_mmbbl.toFixed(1)}M` : "—"}
+                        {formatCumOil(f.cum_oil_mmbbl, unitSystem, true)}
                       </td>
                     </tr>
                   );
@@ -211,7 +234,9 @@ export function OverviewLeaderboards({
                   return (
                     <tr
                       key={`${fac.source}:${fac.facility_id}`}
+                      role="button"
                       tabIndex={0}
+                      aria-label={`Inspect facility ${fac.facility_name}`}
                       onClick={selectFacility}
                       onKeyDown={(e) => handleRowKeyDown(e, selectFacility)}
                       className="cursor-pointer hover:bg-slate-50 focus-visible:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-700"
@@ -271,7 +296,9 @@ export function OverviewLeaderboards({
                   return (
                     <tr
                       key={`${b.source}:${b.basin}`}
+                      role="button"
                       tabIndex={0}
+                      aria-label={`Inspect basin ${b.basin}`}
                       onClick={selectBasin}
                       onKeyDown={(e) => handleRowKeyDown(e, selectBasin)}
                       className="cursor-pointer hover:bg-slate-50 focus-visible:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-700"

@@ -1,4 +1,10 @@
-import { convertRate, formatCompactNumber, formatPercent, unitLabelFor } from "../lib/units";
+import {
+  convertRate,
+  formatCompactNumber,
+  formatCumOil,
+  formatPercent,
+  unitLabelFor,
+} from "../lib/units";
 import type {
   EntitySelection,
   FacilitySummary,
@@ -102,9 +108,7 @@ export function KpiStrip({
         </div>
         <div className="font-tabular mt-1 text-base font-semibold text-slate-900">
           {selection.kind === "field"
-            ? selectedField?.cum_oil_mmbbl !== null && selectedField?.cum_oil_mmbbl !== undefined
-              ? `${selectedField.cum_oil_mmbbl.toFixed(1)} MMbbl`
-              : "—"
+            ? formatCumOil(selectedField?.cum_oil_mmbbl, unitSystem)
             : selection.kind === "facility"
               ? selectedFacility?.water_depth_m
                 ? `${Math.round(selectedFacility.water_depth_m)} m`

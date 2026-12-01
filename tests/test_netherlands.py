@@ -245,8 +245,8 @@ def test_parse_production_rates_leap_year_and_inactive_filtering() -> None:
     assert jan_prod["field_id"] == "A12-FA"
     assert jan_prod["environment"] == "offshore"
     assert jan_prod["region"] == "Dutch North Sea"
-    # 3100 (1000 Nm3) / 31 days = 100.0 e3m3/d
-    assert jan_prod["gas_prod"] == pytest.approx(100.0, rel=1e-5)
+    # 3100 (1000 Nm3 at 0 C) * (288.15 / 273.15) / 31 days = 100.0 * NM3_TO_SM3 e3m3/d
+    assert jan_prod["gas_prod"] == pytest.approx(100.0 * netherlands.NM3_TO_SM3, rel=1e-5)
     # 158.987294928 Sm3 = 1000 bbl / 31 days
     assert jan_prod["oil_prod"] == pytest.approx(1000.0 / 31.0, rel=1e-5)
     # 31.7974589856 Sm3 = 200 bbl / 31 days
@@ -255,12 +255,12 @@ def test_parse_production_rates_leap_year_and_inactive_filtering() -> None:
 
     # Leap year February 2024 divides by 29 days.
     feb_prod = df[(df["entity_id"] == "A12-FA-01") & (df["period"] == date(2024, 2, 1))].iloc[0]
-    assert feb_prod["gas_prod"] == pytest.approx(100.0, rel=1e-5)
+    assert feb_prod["gas_prod"] == pytest.approx(100.0 * netherlands.NM3_TO_SM3, rel=1e-5)
 
     # Injection well carries water_inj and gas_inj.
     jan_inj = df[(df["entity_id"] == "A12-FA-02") & (df["period"] == date(2024, 1, 1))].iloc[0]
     assert jan_inj["water_inj"] == pytest.approx(2000.0 / 31.0, rel=1e-5)
-    assert jan_inj["gas_inj"] == pytest.approx(20.0, rel=1e-5)
+    assert jan_inj["gas_inj"] == pytest.approx(20.0 * netherlands.NM3_TO_SM3, rel=1e-5)
     assert np.isnan(jan_inj["gas_prod"])
 
 
@@ -423,7 +423,7 @@ def test_property_rate_conversion_invariants(
     assert table.num_rows == 1
     days = units.days_in_month(year, month)
     row = table.to_pandas().iloc[0]
-    assert row["gas_prod"] == pytest.approx(gas_e3m3 / days, rel=1e-5)
+    assert row["gas_prod"] == pytest.approx((gas_e3m3 * netherlands.NM3_TO_SM3) / days, rel=1e-5)
     assert row["oil_prod"] == pytest.approx((oil_m3 * units.BBL_PER_M3) / days, rel=1e-5)
 
 
@@ -464,4 +464,22 @@ def test_netherlands_utf8_bom_and_non_finite_values(tmp_path: Path) -> None:
     df = netherlands.Netherlands().parse_production(bom_path).to_pandas()
     assert len(df) == 1
     assert df.loc[0, "period"] == date(2024, 3, 1)
-    assert df.loc[0, "gas_prod"] == pytest.approx(10.0, rel=1e-5)
+    assert df.loc[0, "gas_prod"] == pytest.approx(10.0 * netherlands.NM3_TO_SM3, rel=1e-5)
+
+
+def test_netherlands_wfs_rejects_truncated_response(tmp_path: Path) -> None:
+    truncated = _sample_fields_geojson()
+    truncated["numberMatched"] = 999
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if "startIndex=" in str(request.url):
+            return httpx2.Response(
+                200, json={"type": "FeatureCollection", "numberMatched": 999, "features": []}
+            )
+        return httpx2.Response(200, json=truncated)
+
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(handler)) as client,
+        pytest.raises(ValueError, match="WFS truncated: expected 999 features, got 2"),
+    ):
+        netherlands.Netherlands().fetch_geo(schema.GeoKind.FIELDS, tmp_path, client=client)

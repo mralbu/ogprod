@@ -90,17 +90,41 @@ jobs:
       - name: Sync Python dependencies
         run: uv sync --no-dev
 
-      - name: Export Layer-2 web assets from Hugging Face mirror
+      - name: Resolve immutable Hugging Face mirror commit SHA
+        id: resolve-rev
         env:
           INPUT_MIRROR: ${{ inputs.mirror || 'mralbu/ogprod' }}
           INPUT_REVISION: ${{ inputs.revision || 'main' }}
+        run: |
+          uv run --no-dev python - <<'PY'
+          import json, os, re, urllib.parse, urllib.request
+
+          repo = os.environ["INPUT_MIRROR"].strip()
+          rev = os.environ["INPUT_REVISION"].strip() or "main"
+          if not re.fullmatch(r"[0-9a-f]{40}", rev) and not repo.startswith(("http://", "https://")):
+              url = f"https://huggingface.co/api/datasets/{repo}/revision/{urllib.parse.quote(rev, safe='')}"
+              req = urllib.request.Request(url, headers={"User-Agent": "ogprod-deploy"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  sha = json.loads(resp.read().decode("utf-8")).get("sha")
+              if not sha or not re.fullmatch(r"[0-9a-f]{40}", str(sha)):
+                  raise SystemExit(f"failed to resolve mirror revision {repo}@{rev} to a commit SHA")
+              rev = str(sha)
+          print(f"Using pinned mirror revision: {repo}@{rev}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"revision={rev}\n")
+          PY
+
+      - name: Export Layer-2 web assets from Hugging Face mirror
+        env:
+          INPUT_MIRROR: ${{ inputs.mirror || 'mralbu/ogprod' }}
+          RESOLVED_REVISION: ${{ steps.resolve-rev.outputs.revision }}
           REPO_OWNER: ${{ github.repository_owner }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           uv run --no-dev ogprod export-web \
             --sync-mirror \
             --mirror "${INPUT_MIRROR}" \
-            --revision "${INPUT_REVISION}" \
+            --revision "${RESOLVED_REVISION}" \
             --site-url "https://${REPO_OWNER}.github.io/${REPO_NAME}/" \
             --data-dir ./data \
             --out-dir ./site/public/data
@@ -115,8 +139,11 @@ jobs:
         working-directory: site
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
+          VITE_SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
           # Repository variable, e.g. https://ogprod.goatcounter.com/count; unset disables analytics.
           VITE_GOATCOUNTER_URL: ${{ vars.GOATCOUNTER_URL }}
+          # Optional Google Search Console verification filename (e.g. google11593107eb0932c1.html).
+          VITE_GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
         run: npm run build
 
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

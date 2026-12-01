@@ -287,11 +287,29 @@ def test_italy_kml_utf8_accents_float_parsing_and_geo_dedup(tmp_path: Path) -> N
     assert gdf.iloc[0]["field_code"] == "500"
 
     assert italy._parse_float("1.234.567") == 1_234_567.0
+    assert italy._parse_float("123.456") == 123_456.0
+    assert italy._parse_float("123.456", locale="iso") == pytest.approx(123.456)
     assert italy._parse_float("1.234,56") == pytest.approx(1234.56)
     assert italy._parse_float("1,234.56") == pytest.approx(1234.56)
     assert italy._parse_float("nan") is None
     assert italy._parse_float("inf") is None
     assert italy._parse_float("-Infinity") is None
+
+    # Column-wide format detection in Italian production CSVs treats "123.456" as 123,456.
+    it_csv = (
+        "Anno;Minerale;Titolo;Regione;Ub;Operatore;Gennaio;Febbraio\n"
+        "2025;Gas;CAMPO X;Basilicata;T;ENI;123.456;1.234.567\n"
+    )
+    it_df = italy.parse_production(io.BytesIO(it_csv.encode("utf-8-sig"))).to_pandas()
+    jan_gas = it_df.loc[it_df["period"] == date(2025, 1, 1), "gas_prod"].iloc[0]
+    assert float(jan_gas) == pytest.approx(123_456.0 / 1000.0 / 31.0, rel=1e-5)
+
+    mixed_csv = (
+        "Anno;Minerale;Titolo;Regione;Ub;Operatore;Gennaio;Febbraio\n"
+        "2025;Gas;CAMPO X;Basilicata;T;ENI;1.234,56;12.5\n"
+    )
+    with pytest.raises(ValueError, match="mixed"):
+        italy.parse_production(io.BytesIO(mixed_csv.encode("utf-8-sig")))
 
     dup_wells = tmp_path / "pozzi-idrocarburi.csv"
     dup_wells.write_bytes(

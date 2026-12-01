@@ -340,19 +340,29 @@ def test_uk_end_to_end_mock_ingest(tmp_path: Path) -> None:
         if "PPRS_points" in url and "returnDistinctValues=true" in url:
             return httpx2.Response(200, json={"features": [{"attributes": {"PERIODYR": "2025"}}]})
         if "PPRS_points" in url:
-            return httpx2.Response(200, json=pprs_2025)
+            return httpx2.Response(200, json={**pprs_2025, "exceededTransferLimit": False})
         if "Offshore_hydrocarbon_fields" in url:
-            return httpx2.Response(200, json=NSTA_OFFSHORE_FIELDS_GEOJSON)
+            return httpx2.Response(
+                200, json={**NSTA_OFFSHORE_FIELDS_GEOJSON, "exceededTransferLimit": False}
+            )
         if "Onshore_hydrocarbon_fields" in url:
-            return httpx2.Response(200, json=NSTA_ONSHORE_FIELDS_GEOJSON)
+            return httpx2.Response(
+                200, json={**NSTA_ONSHORE_FIELDS_GEOJSON, "exceededTransferLimit": False}
+            )
         if "surface%20points%20WGS84/FeatureServer?f=json" in url:
             return httpx2.Response(200, json={"layers": [{"id": 7, "name": "SURFACE_20270101"}]})
         if "surface%20points%20WGS84/FeatureServer/7/query" in url:
-            return httpx2.Response(200, json=NSTA_FACILITIES_GEOJSON)
+            return httpx2.Response(
+                200, json={**NSTA_FACILITIES_GEOJSON, "exceededTransferLimit": False}
+            )
         if "offshore_wellbore_top_holes" in url:
-            return httpx2.Response(200, json=NSTA_OFFSHORE_WELLS_GEOJSON)
+            return httpx2.Response(
+                200, json={**NSTA_OFFSHORE_WELLS_GEOJSON, "exceededTransferLimit": False}
+            )
         if "onshore%20petroleum%20wells%20top%20holes" in url:
-            return httpx2.Response(200, json=NSTA_ONSHORE_WELLS_GEOJSON)
+            return httpx2.Response(
+                200, json={**NSTA_ONSHORE_WELLS_GEOJSON, "exceededTransferLimit": False}
+            )
         return httpx2.Response(404)
 
     client = httpx2.Client(transport=httpx2.MockTransport(handler))
@@ -489,3 +499,51 @@ def test_uk_date_epoch_ms_and_arcgis_guards() -> None:
         pytest.raises(ValueError, match="non-object JSON"),
     ):
         uk._discover_pprs_years(client, "1=1")
+
+
+def test_uk_parse_production_sums_colliding_aliased_entries_like_saturn() -> None:
+    payload = {
+        "features": [
+            {
+                "attributes": {
+                    "FIELDNAME": "SATURN (ATLAS, HYPERION, RHEA)",
+                    "FIELDAREA": "SNS",
+                    "LOCATION": "Offshore",
+                    "ORGGRPNM": "CONOCOPHILLIPS",
+                    "UNITNAME": "SATURN",
+                    "PERIODYR": "2015",
+                    "PERIODMNTH": "01",
+                    "OILPRODM3": None,
+                    "GCONDVOL": 310.0,
+                    "AGASPROKSM": None,
+                    "DGASPROKSM": 6200.0,
+                }
+            },
+            {
+                "attributes": {
+                    "FIELDNAME": "SATURN (ANNABEL)",
+                    "FIELDAREA": "SNS",
+                    "LOCATION": "Offshore",
+                    "ORGGRPNM": "SMALLER OP",
+                    "UNITNAME": "SATURN",
+                    "PERIODYR": "2015",
+                    "PERIODMNTH": "01",
+                    "OILPRODM3": None,
+                    "GCONDVOL": 620.0,
+                    "AGASPROKSM": None,
+                    "DGASPROKSM": 3100.0,
+                }
+            },
+        ]
+    }
+    df = uk.UK().parse_production(io.BytesIO(json.dumps(payload).encode("utf-8"))).to_pandas()
+    assert len(df) == 1
+    row = df.iloc[0]
+    assert row["entity_id"] == "SATURN"
+    assert row["field_id"] == "SATURN"
+    assert row["operator"] == "CONOCOPHILLIPS"
+    assert math.isnan(float(row["oil_prod"]))
+    assert math.isclose(
+        float(row["condensate_prod"]), (310.0 + 620.0) * units.BBL_PER_M3 / 31.0, rel_tol=1e-4
+    )
+    assert math.isclose(float(row["gas_prod"]), (6200.0 + 3100.0) / 31.0, rel_tol=1e-4)

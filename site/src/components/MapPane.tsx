@@ -508,7 +508,7 @@ export function MapPane({
         onToggleWells={setShowWells}
       />
 
-      <MapLegend />
+      <MapLegend unitSystem={unitSystem} />
     </section>
   );
 }
@@ -580,17 +580,44 @@ function LayerTogglePanel({
   );
 }
 
-function MapLegend() {
+const MAP_LEGEND_STOPS_BPD = [
+  { bpd: 5_000, color: "#fbbf24" },
+  { bpd: 50_000, color: "#d97706" },
+  { bpd: 250_000, color: "#9a3412", suffix: "+" },
+] as const;
+
+function formatLegendThreshold(value: number): string {
+  if (value >= 1_000) {
+    const k = value / 1_000;
+    return `${k >= 10 || Math.abs(k - Math.round(k)) < 0.05 ? Math.round(k) : k.toFixed(1)}k`;
+  }
+  return String(Math.round(value / 10) * 10);
+}
+
+function MapLegend({ unitSystem }: { unitSystem: UnitSystem }) {
+  const unitLabel = unitLabelFor("oil_prod", unitSystem);
   return (
     <div className="absolute bottom-10 left-2.5 z-10 rounded-lg border border-slate-200/90 bg-white/92 px-2.5 py-1 text-[10px] text-slate-600 shadow-xs backdrop-blur-xs sm:bottom-3 sm:left-3 sm:px-3 sm:py-1.5 sm:text-[11px]">
       <div className="flex items-center gap-3">
         <span className="flex items-center gap-1">
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#fbbf24]" />
-          <span>5k</span>
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#d97706]" />
-          <span>50k</span>
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#9a3412]" />
-          <span>250k+ bbl/d</span>
+          {MAP_LEGEND_STOPS_BPD.map((stop, idx) => {
+            const converted = convertRate(stop.bpd, "oil_prod", unitSystem) ?? stop.bpd;
+            const label = formatLegendThreshold(converted);
+            const isLast = idx === MAP_LEGEND_STOPS_BPD.length - 1;
+            return (
+              <span key={stop.bpd} className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block h-2.5 w-2.5 rounded-xs"
+                  style={{ backgroundColor: stop.color }}
+                />
+                <span>
+                  {label}
+                  {"suffix" in stop ? stop.suffix : ""}
+                  {isLast ? ` ${unitLabel}` : ""}
+                </span>
+              </span>
+            );
+          })}
         </span>
         <span className="hidden text-slate-300 sm:inline">|</span>
         <span className="hidden sm:inline">Click well to query HF Parquet via DuckDB-WASM</span>

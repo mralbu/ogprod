@@ -29,10 +29,15 @@ on:
         default: false
         type: boolean
       force:
-        description: "Override sanity-gate drops"
+        description: "Override sanity-gate drops for all sources (prefer force_sources)"
         required: false
         default: false
         type: boolean
+      force_sources:
+        description: "Comma-separated sources to override sanity-gate checks for"
+        required: false
+        default: ""
+        type: string
       dry_run:
         description: "Run ingest and diff without pushing to Hugging Face"
         required: false
@@ -54,9 +59,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
-      changed: ${{ steps.refresh.outputs.changed }}
-      succeeded: ${{ steps.refresh.outputs.succeeded }}
-      failed: ${{ steps.refresh.outputs.failed }}
+      changed: ${{ steps.publish.outputs.changed }}
+      commit_oid: ${{ steps.publish.outputs.commit_oid }}
+      succeeded: ${{ steps.publish.outputs.succeeded }}
+      failed: ${{ steps.publish.outputs.failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -69,25 +75,40 @@ jobs:
       - name: Sync dependencies (including publish group)
         run: uv sync --no-dev --group publish
 
-      - name: Refresh regulators and publish healthy sources to Hugging Face
-        id: refresh
+      - name: Ingest regulator data (without HF_TOKEN)
+        id: ingest
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           INPUT_SOURCES: ${{ inputs.sources || 'norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy' }}
           INPUT_FULL_HISTORY: ${{ inputs.full_history }}
           INPUT_PRUNE_LEGACY: ${{ inputs.prune_legacy }}
-          INPUT_UPDATE_CARD: ${{ inputs.update_card }}
-          INPUT_FORCE: ${{ inputs.force }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           args=(
+            --phase ingest
             --sources "${INPUT_SOURCES}"
             --data-dir ./data
           )
           if [[ "${INPUT_FULL_HISTORY}" == "true" ]]; then args+=(--full-history); fi
           if [[ "${INPUT_PRUNE_LEGACY}" == "true" ]]; then args+=(--prune-legacy); fi
+          uv run --no-dev --group publish python -m scripts.ci_refresh "${args[@]}"
+
+      - name: Publish healthy sources to Hugging Face
+        id: publish
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          INPUT_PRUNE_LEGACY: ${{ inputs.prune_legacy }}
+          INPUT_UPDATE_CARD: ${{ inputs.update_card }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_FORCE_SOURCES: ${{ inputs.force_sources }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(
+            --phase publish
+            --data-dir ./data
+          )
+          if [[ "${INPUT_PRUNE_LEGACY}" == "true" ]]; then args+=(--prune-legacy); fi
           if [[ "${INPUT_UPDATE_CARD}" == "true" ]]; then args+=(--update-card); fi
           if [[ "${INPUT_FORCE}" == "true" ]]; then args+=(--force); fi
+          if [[ -n "${INPUT_FORCE_SOURCES}" ]]; then args+=(--force-sources "${INPUT_FORCE_SOURCES}"); fi
           if [[ "${INPUT_DRY_RUN}" == "true" ]]; then args+=(--dry-run); fi
           uv run --no-dev --group publish python -m scripts.ci_refresh "${args[@]}"
 
@@ -95,6 +116,8 @@ jobs:
     needs: update
     if: ${{ !cancelled() && (success() || failure()) && needs.update.outputs.changed == 'true' }}
     uses: ./.github/workflows/deploy-site.yml
+    with:
+      revision: ${{ needs.update.outputs.commit_oid || 'main' }}
     permissions:
       contents: read
       pages: write

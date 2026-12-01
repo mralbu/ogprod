@@ -9,6 +9,7 @@ import {
   buildTimeSeriesOption,
   type SourceComparisonTable,
 } from "../lib/timeSeriesOption";
+import { getSeriesSpec } from "../lib/units";
 import type { ChartSeriesKey, KnownGap, MonthlyPoint, UnitSystem } from "../types/data";
 
 export interface TimeSeriesChartHandle {
@@ -98,6 +99,20 @@ export const TimeSeriesChart = forwardRef<TimeSeriesChartHandle, TimeSeriesChart
       };
     }, [comparisonTable]);
 
-    return <div ref={containerRef} style={{ height }} className="w-full" />;
+    const ariaLabel = comparisonTable
+      ? `${getSeriesSpec(comparisonTable.product).label} comparison across ${comparisonTable.series.length} sources`
+      : `Monthly production time-series chart showing ${activeProducts
+          .map((p) => getSeriesSpec(p).label)
+          .join(", ")}`;
+
+    return (
+      <div
+        ref={containerRef}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ height }}
+        className="w-full"
+      />
+    );
   },
 );

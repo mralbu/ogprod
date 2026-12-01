@@ -32,6 +32,20 @@ import { OverviewLeaderboards } from "./OverviewLeaderboards";
 import { TimeSeriesChart, type TimeSeriesChartHandle } from "./TimeSeriesChart";
 import { UtilizationChart } from "./UtilizationChart";
 
+export function toggleProductSelection(
+  current: readonly ChartSeriesKey[],
+  col: ChartSeriesKey,
+  isAllSourcesOverview: boolean,
+): ChartSeriesKey[] {
+  if (isAllSourcesOverview) {
+    return [col];
+  }
+  if (current.includes(col)) {
+    return current.length > 1 ? current.filter((c) => c !== col) : [...current];
+  }
+  return [...current, col];
+}
+
 interface DashboardPaneProps {
   meta: SiteMeta;
   activeSource: SourceFilter;
@@ -43,7 +57,7 @@ interface DashboardPaneProps {
   wellPartitionsQueried: number | null;
   wellNoSeriesReason: "field_level_source" | "no_well_history" | null;
   activeProducts: ChartSeriesKey[];
-  onToggleProduct: (col: ChartSeriesKey) => void;
+  onToggleProduct: (col: ChartSeriesKey, visibleProducts?: readonly ChartSeriesKey[]) => void;
   unitSystem: UnitSystem;
   fieldsSummary: FieldSummary[];
   facilitiesSummary: FacilitySummary[];
@@ -300,7 +314,7 @@ export function DashboardPane({
                   type="button"
                   aria-pressed={active}
                   title={`${spec.label} (${unitLabelFor(col, unitSystem)})`}
-                  onClick={() => onToggleProduct(col)}
+                  onClick={() => onToggleProduct(col, visibleProducts)}
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
                     active
                       ? "border-slate-800 bg-slate-900 text-white"
@@ -327,7 +341,7 @@ export function DashboardPane({
                   type="button"
                   aria-pressed={active}
                   title={`${spec.label} (${unitLabelFor(col, unitSystem)})`}
-                  onClick={() => onToggleProduct(col)}
+                  onClick={() => onToggleProduct(col, visibleProducts)}
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
                     active
                       ? "border-slate-800 bg-slate-900 text-white"
@@ -345,8 +359,12 @@ export function DashboardPane({
           </div>
 
           {loadingSeries ? (
-            <div className="flex h-[330px] flex-col items-center justify-center gap-2 text-xs text-slate-500">
-              <Loader2 className="h-5 w-5 animate-spin text-cyan-700" />
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex h-[330px] flex-col items-center justify-center gap-2 text-xs text-slate-500"
+            >
+              <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin text-cyan-700" />
               <span>
                 {selection.kind === "well"
                   ? "Initializing DuckDB-WASM & querying HF Parquet over HTTP Range…"
@@ -354,12 +372,19 @@ export function DashboardPane({
               </span>
             </div>
           ) : seriesError ? (
-            <div className="flex h-[240px] flex-col items-center justify-center gap-1 text-center text-xs text-red-700">
+            <div
+              role="alert"
+              className="flex h-[240px] flex-col items-center justify-center gap-1 text-center text-xs text-red-700"
+            >
               <p className="font-medium">Unable to load production series</p>
               <p className="max-w-md text-slate-500">{seriesError}</p>
             </div>
           ) : !hasChartData ? (
-            <div className="flex h-[220px] items-center justify-center px-4 text-center text-xs text-slate-500">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex h-[220px] items-center justify-center px-4 text-center text-xs text-slate-500"
+            >
               {emptySeriesMessage}
             </div>
           ) : (

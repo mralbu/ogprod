@@ -180,13 +180,34 @@ GEO_SPECS: dict[GeoKind, GeoTableSpec] = {
 }
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_TRANSLITERATE = str.maketrans(
+    {
+        "Ø": "O",
+        "ø": "o",
+        "Æ": "AE",
+        "æ": "ae",
+        "Œ": "OE",
+        "œ": "oe",
+        "ß": "SS",
+        "ẞ": "SS",
+        "Ł": "L",
+        "ł": "l",
+        "Đ": "D",
+        "đ": "d",
+        "Ð": "D",
+        "ð": "d",
+        "Þ": "TH",
+        "þ": "th",
+    }
+)
 
 
 def normalize_key(value: object) -> str:
     """Normalize a free-text identifier into an ASCII uppercase join key.
 
-    Strips accents, collapses whitespace, and uppercases so names like
-    ``"Búzios"`` and ``"BUZIOS"`` join reliably. Returns ``""`` for null/blank.
+    Transliterates non-decomposing Latin letters (``Ø``→``O``, ``Æ``→``AE``, ``ß``→``SS``),
+    strips accents, collapses whitespace, and uppercases so names like ``"Búzios"`` and
+    ``"Snøhvit"`` join reliably. Returns ``""`` for null/blank.
     """
     if value is None:
         return ""
@@ -196,7 +217,8 @@ def normalize_key(value: object) -> str:
                 return ""
         except TypeError, ValueError:
             pass
-    text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
+    translated = str(value).translate(_TRANSLITERATE)
+    text = unicodedata.normalize("NFKD", translated).encode("ascii", "ignore").decode("ascii")
     return _WHITESPACE_RE.sub(" ", text).strip().upper()
 
 
@@ -255,6 +277,35 @@ def _check_finite_rates(table: pa.Table) -> None:
             raise SchemaError(f"column {col!r} must not contain NaN or Inf values")
 
 
+def check_entity_type_rate_overlap(table: pa.Table) -> None:
+    """Reject tables mixing ``well`` and ``field`` rows on overlapping rate columns."""
+    if table.num_rows == 0:
+        return
+    seen_types = set(table.column("entity_type").unique().to_pylist())
+    if len(seen_types) <= 1:
+        return
+    active_rates = [col for col in RATE_COLUMNS if table.column(col).null_count < table.num_rows]
+    if not active_rates:
+        return
+    df = table.select(["source", "period", "entity_type", *active_rates]).to_pandas()
+    present = df[active_rates].notna()
+    present["source"] = df["source"]
+    present["period"] = df["period"]
+    present["entity_type"] = df["entity_type"]
+    by_type = present.groupby(["source", "period", "entity_type"], sort=False)[active_rates].any()
+    overlap_counts = by_type.groupby(level=["source", "period"], sort=False).sum()
+    clashes = overlap_counts > 1
+    if clashes.any().any():
+        bad_cols = [col for col in active_rates if bool(clashes[col].any())]
+        bad_row = clashes.any(axis=1)
+        sample = overlap_counts.index[bad_row][:5].tolist()
+        raise SchemaError(
+            "cannot mix 'well' and 'field' rows with overlapping rate column(s) "
+            f"{bad_cols} for {sample} (would double-count rollups); "
+            "ingest into a separate store or pass replace=True"
+        )
+
+
 def _check_production_values(table: pa.Table) -> None:
     allowed_types = {e.value for e in EntityType}
     seen_types = set(table.column("entity_type").unique().to_pylist())
@@ -272,6 +323,8 @@ def _check_production_values(table: pa.Table) -> None:
     if duplicated.any():
         sample = key_frame.loc[duplicated].head(5).astype(str).to_dict("records")
         raise SchemaError(f"duplicate {PRODUCTION_KEY} rows: {sample}")
+
+    check_entity_type_rate_overlap(table)
 
 
 def validate_production(table: pa.Table) -> pa.Table:

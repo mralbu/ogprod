@@ -220,13 +220,13 @@ def _format_field_name(field_id: str) -> str:
     return field_id.title()
 
 
-def _parse_report_dates(series: pd.Series) -> pd.Series:
+def _parse_report_dates(series: pd.Series, *, min_year: int = _MIN_VALID_YEAR) -> pd.Series:
     text = series.astype("string").str.strip()
     parsed = pd.to_datetime(text, format="%m/%d/%Y %I:%M:%S %p", errors="coerce")
     missing = parsed.isna() & text.notna() & (text != "")
     if missing.any():
         parsed.loc[missing] = pd.to_datetime(text.loc[missing], errors="coerce")
-    parsed = parsed.mask(parsed.dt.year < _MIN_VALID_YEAR)
+    parsed = parsed.mask(parsed.dt.year < min_year)
     return parsed.dt.to_period("M").dt.to_timestamp()
 
 
@@ -312,15 +312,25 @@ def _clean_text_col(series: pd.Series) -> pd.Series:
     return cleaned.mask(cleaned == "", pd.NA)
 
 
-def _parse_well_prod_frame(df: pd.DataFrame) -> pd.DataFrame:
+def _sum_preserving_nulls(series: pd.Series) -> float:
+    if series.isna().all():
+        return float("nan")
+    return float(series.sum(min_count=1))
+
+
+def _parse_well_prod_frame(df: pd.DataFrame, *, min_year: int = _MIN_VALID_YEAR) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
-    periods = _parse_report_dates(df["ReportDate"])
+    periods = _parse_report_dates(df["ReportDate"], min_year=min_year)
     api = _clean_text_col(df["Api"])
-    oil = pd.to_numeric(df["OilProduced"], errors="coerce").fillna(0.0)
-    gas = pd.to_numeric(df["GasProduced"], errors="coerce").fillna(0.0)
-    water = pd.to_numeric(df["WaterProduced"], errors="coerce").fillna(0.0)
-    keep = api.notna() & periods.notna() & ((oil != 0.0) | (gas != 0.0) | (water != 0.0))
+    oil = pd.to_numeric(df["OilProduced"], errors="coerce")
+    gas = pd.to_numeric(df["GasProduced"], errors="coerce")
+    water = pd.to_numeric(df["WaterProduced"], errors="coerce")
+    keep = (
+        api.notna()
+        & periods.notna()
+        & (oil.fillna(0.0).ne(0.0) | gas.fillna(0.0).ne(0.0) | water.fillna(0.0).ne(0.0))
+    )
     if not keep.any():
         return pd.DataFrame()
 
@@ -342,20 +352,20 @@ def _parse_well_prod_frame(df: pd.DataFrame) -> pd.DataFrame:
         entity_name=("entity_name", "first"),
         operator=("operator", "first"),
         area_raw=("area_raw", "first"),
-        oil_vol=("oil_vol", "sum"),
-        gas_vol=("gas_vol", "sum"),
-        water_vol=("water_vol", "sum"),
+        oil_vol=("oil_vol", _sum_preserving_nulls),
+        gas_vol=("gas_vol", _sum_preserving_nulls),
+        water_vol=("water_vol", _sum_preserving_nulls),
     )
 
 
-def _parse_well_inj_frame(df: pd.DataFrame) -> pd.DataFrame:
+def _parse_well_inj_frame(df: pd.DataFrame, *, min_year: int = _MIN_VALID_YEAR) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
-    periods = _parse_report_dates(df["ReportDate"])
+    periods = _parse_report_dates(df["ReportDate"], min_year=min_year)
     api = _clean_text_col(df["Api"])
-    liq = pd.to_numeric(df["LiquidVolume"], errors="coerce").fillna(0.0)
-    gas = pd.to_numeric(df["GasVolume"], errors="coerce").fillna(0.0)
-    keep = api.notna() & periods.notna() & ((liq != 0.0) | (gas != 0.0))
+    liq = pd.to_numeric(df["LiquidVolume"], errors="coerce")
+    gas = pd.to_numeric(df["GasVolume"], errors="coerce")
+    keep = api.notna() & periods.notna() & (liq.fillna(0.0).ne(0.0) | gas.fillna(0.0).ne(0.0))
     if not keep.any():
         return pd.DataFrame()
 
@@ -376,8 +386,8 @@ def _parse_well_inj_frame(df: pd.DataFrame) -> pd.DataFrame:
         entity_name=("entity_name", "first"),
         operator=("operator", "first"),
         area_raw=("area_raw", "first"),
-        water_inj_vol=("water_inj_vol", "sum"),
-        gas_inj_vol=("gas_inj_vol", "sum"),
+        water_inj_vol=("water_inj_vol", _sum_preserving_nulls),
+        gas_inj_vol=("gas_inj_vol", _sum_preserving_nulls),
     )
 
 
@@ -475,10 +485,10 @@ def _build_well_table(
     )
 
 
-def _parse_ngl_table(df: pd.DataFrame) -> pa.Table:
+def _parse_ngl_table(df: pd.DataFrame, *, min_year: int = _MIN_VALID_YEAR) -> pa.Table:
     if df.empty:
         return schema.empty_production()
-    periods = _parse_report_dates(df["ReportDate"])
+    periods = _parse_report_dates(df["ReportDate"], min_year=min_year)
     ngl = pd.to_numeric(df["NglProduced"], errors="coerce").fillna(0.0)
     field_ids = df["FieldName"].map(_normalize_field_id)
     keep = periods.notna() & (field_ids != "") & (ngl > 0.0)
@@ -553,8 +563,18 @@ def _concat_non_empty_tables(tables: list[pa.Table]) -> pa.Table:
     return schema.validate_production(pa.concat_tables(non_empty))
 
 
+def _bundle_min_year(members: dict[str, bytes]) -> int:
+    has_post2000 = any("wellproductionpost2000" in name for name in members)
+    has_pre2000 = any("wellproductionpre2000" in name for name in members)
+    # The post-2000 bundle carries wellinjection/naturalgasliquid across all years;
+    # clamp to 2000+ unless pre-2000 production is also present so injection-only rows
+    # never overwrite pre-2000 oil/gas/water columns during a --recent refresh.
+    return _POST2000_START_YEAR if (has_post2000 and not has_pre2000) else _MIN_VALID_YEAR
+
+
 def _parse_aogcc_production(raw: base.RawFile) -> pa.Table:
     members = _extract_xlsx_members(raw)
+    min_year = _bundle_min_year(members)
     prod_frames: list[pd.DataFrame] = []
     inj_frames: list[pd.DataFrame] = []
     ngl_tables: list[pa.Table] = []
@@ -563,14 +583,20 @@ def _parse_aogcc_production(raw: base.RawFile) -> pa.Table:
     for name, payload in sorted(members.items()):
         if "wellproduction" in name:
             prod_frames.append(
-                _parse_well_prod_frame(_read_xlsx_bytes(payload, usecols=_PROD_COLUMNS))
+                _parse_well_prod_frame(
+                    _read_xlsx_bytes(payload, usecols=_PROD_COLUMNS), min_year=min_year
+                )
             )
         elif "wellinjection" in name:
             inj_frames.append(
-                _parse_well_inj_frame(_read_xlsx_bytes(payload, usecols=_INJ_COLUMNS))
+                _parse_well_inj_frame(
+                    _read_xlsx_bytes(payload, usecols=_INJ_COLUMNS), min_year=min_year
+                )
             )
         elif "naturalgasliquid" in name:
-            ngl_tables.append(_parse_ngl_table(_read_xlsx_bytes(payload, usecols=_NGL_COLUMNS)))
+            ngl_tables.append(
+                _parse_ngl_table(_read_xlsx_bytes(payload, usecols=_NGL_COLUMNS), min_year=min_year)
+            )
         elif name == "wells.xlsx":
             wells_bytes = payload
 

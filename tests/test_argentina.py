@@ -57,9 +57,10 @@ def test_parse_capitulo_iv_default_field_rollup_and_injection() -> None:
     assert df["oil_prod"].dtype == "float32"
     assert df["gas_prod"].dtype == "float32"
 
-    # March 2024 has 31 days; Loma Campana aggregates 2 Vaca Muerta wells.
-    lca = df.loc["LOMA CAMPANA"]
-    assert lca["field_id"] == "LOMA CAMPANA"
+    # March 2024 has 31 days; Loma Campana aggregates 2 Vaca Muerta wells under code LCA.
+    lca = df.loc["LCA"]
+    assert lca["field_id"] == "LCA"
+    assert lca["field_name"] == "LOMA CAMPANA"
     assert lca["basin"] == "Neuquina"
     assert lca["region"] == "Neuquén"
     assert lca["environment"] == "onshore"
@@ -75,14 +76,16 @@ def test_parse_capitulo_iv_default_field_rollup_and_injection() -> None:
     assert pd.isna(lca["gas_inj"])
     assert pd.isna(lca["co2_inj"])
 
-    cgo = df.loc["CERRO DRAGON"]
+    cgo = df.loc["CGO"]
+    assert cgo["field_name"] == "CERRO DRAGON"
     assert cgo["basin"] == "Golfo San Jorge"
     assert cgo["region"] == "Chubut"
     assert math.isclose(float(cgo["water_inj"]), 2000.0 * units.BBL_PER_M3 / 31.0, rel_tol=1e-4)
     assert math.isclose(float(cgo["gas_inj"]), 5.0 / 31.0, rel_tol=1e-4)
     assert math.isclose(float(cgo["co2_inj"]), 1.2 / 31.0, rel_tol=1e-4)
 
-    vpl = df.loc["VEGA PLEYADE"]
+    vpl = df.loc["VPL"]
+    assert vpl["field_name"] == "VEGA PLEYADE"
     assert vpl["basin"] == "Austral"
     assert vpl["region"] == "Estado Nacional"
     assert vpl["environment"] == "offshore"
@@ -96,7 +99,8 @@ def test_parse_capitulo_iv_local_well_opt_in_and_duplicates(tmp_path: Path) -> N
     assert len(df) == 4
     assert set(df["entity_type"]) == {"well"}
     assert df.loc["130589", "entity_name"] == "YPF.Nq.LACh-15(h)"
-    assert df.loc["130589", "field_id"] == "LOMA CAMPANA"
+    assert df.loc["130589", "field_id"] == "LCA"
+    assert df.loc["130589", "field_name"] == "LOMA CAMPANA"
 
     # Helper function matches granularity="well" and survives blank idpozo + duplicates.
     csv_path = tmp_path / "cap_iv_dirty.csv"
@@ -241,11 +245,12 @@ def test_parse_geo_fields_csv_and_wells_legacy_listado(tmp_path: Path) -> None:
     )
     conn = argentina.Argentina()
     fields = conn.parse_geo(schema.GeoKind.FIELDS, [fields_csv]).set_index("field_id")
-    assert list(fields.index) == ["LOMA CAMPANA"]
-    assert fields.loc["LOMA CAMPANA", "field_code"] == "LCA"
-    assert fields.loc["LOMA CAMPANA", "basin"] == "Neuquina"
-    assert fields.loc["LOMA CAMPANA", "region"] == "Neuquén"
-    assert math.isclose(float(fields.loc["LOMA CAMPANA", "area_km2"]), 395.0, rel_tol=1e-4)
+    assert list(fields.index) == ["LCA"]
+    assert fields.loc["LCA", "field_code"] == "LCA"
+    assert fields.loc["LCA", "field_name"] == "LOMA CAMPANA"
+    assert fields.loc["LCA", "basin"] == "Neuquina"
+    assert fields.loc["LCA", "region"] == "Neuquén"
+    assert math.isclose(float(fields.loc["LCA", "area_km2"]), 395.0, rel_tol=1e-4)
 
     # Legacy Listado de pozos CSV with coordenadax/coordenaday and bad/zero coordinates.
     listado_csv = tmp_path / "listado.csv"
@@ -451,3 +456,37 @@ def test_argentina_wells_reproject_before_bounds_filter(tmp_path: Path) -> None:
     assert geom is not None
     assert geom.x == pytest.approx(-68.6, abs=1e-4)
     assert geom.y == pytest.approx(-38.5, abs=1e-4)
+
+
+def test_argentina_idareayacimiento_separates_homonym_fields_in_prod_and_geo(
+    tmp_path: Path,
+) -> None:
+    csv_path = tmp_path / "homonyms.csv"
+    csv_path.write_text(
+        "idpozo,anio,mes,prod_pet,prod_gas,idareayacimiento,areayacimiento,cuenca,provincia,empresa\n"
+        "1,2024,1,310.0,31.0,ETR1,EL TREBOL,GOLFO SAN JORGE,Chubut,YPF S.A.\n"
+        "2,2024,1,620.0,62.0,ETR2,EL TREBOL,NEUQUINA,Neuquén,PAE\n",
+        encoding="utf-8",
+    )
+    prod = argentina.Argentina().parse_production(csv_path).to_pandas().set_index("field_id")
+    assert set(prod.index) == {"ETR1", "ETR2"}
+    assert prod.loc["ETR1", "field_name"] == "EL TREBOL"
+    assert prod.loc["ETR2", "field_name"] == "EL TREBOL"
+    assert prod.loc["ETR1", "basin"] == "Golfo San Jorge"
+    assert prod.loc["ETR2", "basin"] == "Neuquina"
+
+    poly1 = json.dumps(shapely.geometry.mapping(shapely.box(-68.0, -45.8, -67.8, -45.6))).replace(
+        '"', '""'
+    )
+    poly2 = json.dumps(shapely.geometry.mapping(shapely.box(-69.0, -38.8, -68.8, -38.6))).replace(
+        '"', '""'
+    )
+    fields_csv = tmp_path / "homonyms_geo.csv"
+    fields_csv.write_text(
+        "yacimiento,cod_yacimiento,cuenca,provincia,empresa,superficie,geojson\n"
+        f'EL TREBOL,ETR1,GOLFO SAN JORGE,Chubut,YPF S.A.,50.0,"{poly1}"\n'
+        f'EL TREBOL,ETR2,NEUQUINA,Neuquén,PAE,80.0,"{poly2}"\n',
+        encoding="utf-8",
+    )
+    fields = argentina.Argentina().parse_geo(schema.GeoKind.FIELDS, [fields_csv])
+    assert set(fields["field_id"]) == {"ETR1", "ETR2"}

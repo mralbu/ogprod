@@ -939,3 +939,42 @@ def test_export_web_preserves_field_name_without_geo_and_explicit_zero_rates(
     assert country[1]["oil_prod"] == 0.0
     assert country[1]["gas_prod"] == 50.0
     assert "co2_inj" not in country[0]
+
+
+def test_export_web_nulls_stale_latest_rates_for_retired_entities(tmp_path: Path) -> None:
+    prod = base.build_production_table(
+        source="brazil",
+        entity_type=schema.EntityType.WELL,
+        entity_id=pd.Series(["W-RETIRED", "W-ACTIVE"]),
+        entity_name=pd.Series(["W-RETIRED", "W-ACTIVE"]),
+        period=pd.Series([date(2005, 6, 1), date(2026, 1, 1)]),
+        field_id=pd.Series(["GIANT_RETIRED", "CURRENT_FIELD"]),
+        field_name=pd.Series(["Giant Retired", "Current Field"]),
+        facility_id=pd.Series(["OLD_FPSO", "NEW_FPSO"]),
+        facility_name=pd.Series(["Old FPSO", "New FPSO"]),
+        basin=pd.Series(["Campos", "Santos"]),
+        environment=pd.Series(["offshore", "offshore"]),
+        rates={
+            "oil_prod": pd.Series([500_000.0, 50_000.0]),
+            "gas_prod": pd.Series([10_000.0, 2_000.0]),
+        },
+    )
+    write_production(prod, root=tmp_path)
+    out_dir = tmp_path / "web"
+    export_web.export_web(data_dir=tmp_path, out_dir=out_dir, skip_tiles=True)
+
+    fields = json.loads((out_dir / "rollups" / "fields_summary.json").read_text(encoding="utf-8"))
+    # Active field must rank ahead of a retired giant that stopped producing in 2005.
+    assert [f["field_id"] for f in fields] == ["CURRENT_FIELD", "GIANT_RETIRED"]
+    assert fields[0]["latest_oil_bpd"] == 50_000.0
+    assert fields[1]["latest_oil_bpd"] is None
+    assert fields[1]["latest_gas_e3m3d"] is None
+    assert fields[1]["last_year"] == 2005
+    assert fields[1]["latest_period"] == "2005-06-01"
+    assert fields[1]["cum_oil_mmbbl"] > 0.0
+
+    facs = json.loads((out_dir / "rollups" / "facilities_summary.json").read_text(encoding="utf-8"))
+    assert [f["facility_id"] for f in facs] == ["NEW_FPSO", "OLD_FPSO"]
+    assert facs[0]["latest_oil_bpd"] == 50_000.0
+    assert facs[1]["latest_oil_bpd"] is None
+    assert facs[1]["oil_utilization"] is None

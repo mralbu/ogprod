@@ -7,9 +7,8 @@ plus all three spatial layers via the GDN GeoServices OGC WFS (ED50 / UTM 31N,
 
 - Production & injection (2003-present, onshore + Dutch North Sea, well grain):
   - Natural gas produced & injected: reported in ``1000 Nm³`` (at 0 °C, 101.325 kPa)
-    -> stored directly as ``e3m3/d`` (``1000 Nm³ / days_in_month``; note the ~5.5%
-    reference-temperature difference vs 15 °C ``Sm³`` used by Sodir/NSTA, preserved
-    without synthetic rescaling to match official NLOG figures).
+    -> converted to 15 °C ``Sm³`` (``* 288.15 / 273.15``) and stored as ``e3m3/d``
+    so cross-country gas rollups match 15 °C standard conditions used by Sodir/NSTA/ANP.
   - Crude oil & condensate produced: reported in ``Sm³`` -> ``bbl/d``.
   - Produced water & injected water: reported in ``m³`` -> ``bbl/d``.
 - Fields (``nlog:gdw_ng_field_utm``): onshore and Dutch North Sea hydrocarbon field
@@ -51,6 +50,8 @@ _NLOG_CRS = "EPSG:23031"
 
 FIRST_YEAR = 2003
 _HISTORY_CHUNK_YEARS = 5
+#: Ideal-gas reference-temperature factor converting 0 °C Nm³ to 15 °C Sm³ (at 101.325 kPa).
+NM3_TO_SM3: float = 288.15 / 273.15
 
 _MONTH_KEYS: tuple[tuple[str, int], ...] = (
     ("jan", 1),
@@ -235,7 +236,7 @@ def _unpivot_stream(
     unit_kind: str,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    scale = units.BBL_PER_M3 if unit_kind == "liquid" else 1.0
+    scale = units.BBL_PER_M3 if unit_kind == "liquid" else NM3_TO_SM3
     for row in rows:
         well_raw = str(row.get("wellNm") or "").strip()
         entity_id = schema.normalize_key(well_raw)
@@ -502,8 +503,8 @@ class Netherlands(base.Source):
     )
     licence_url = _LICENCE_URL
     methodology_note = (
-        "Gas rates are preserved at NLOG's 0 °C normal cubic metre (Nm³) reference condition "
-        "(~5.5% lower volume than 15 °C Sm³ reported by Sodir/ANP)."
+        "Gas rates are converted from NLOG's 0 °C normal cubic metre (Nm³) reference condition "
+        "to 15 °C Sm³ (* 288.15 / 273.15) to align with Sodir/NSTA/ANP standard conditions."
     )
     web_wells = True
     search_all_wells = False
@@ -593,13 +594,34 @@ class Netherlands(base.Source):
         with base.open_client(client) as http:
             if kind is schema.GeoKind.FIELDS:
                 url = _wfs_url(_FIELDS_LAYER, _FIELDS_PROPS)
-                return [base.download_file(http, url, dest_dir / "netherlands_fields.geojson")]
+                return [
+                    base.fetch_wfs_geojson(
+                        http,
+                        url,
+                        dest_dir / "netherlands_fields.geojson",
+                        label="Netherlands NLOG fields",
+                    )
+                ]
             if kind is schema.GeoKind.FACILITIES:
                 url = _wfs_url(_FACILITIES_LAYER, _FACILITIES_PROPS)
-                return [base.download_file(http, url, dest_dir / "netherlands_facilities.geojson")]
+                return [
+                    base.fetch_wfs_geojson(
+                        http,
+                        url,
+                        dest_dir / "netherlands_facilities.geojson",
+                        label="Netherlands NLOG facilities",
+                    )
+                ]
             if kind is schema.GeoKind.WELLS:
                 url = _wfs_url(_WELLS_LAYER, _WELLS_PROPS)
-                return [base.download_file(http, url, dest_dir / "netherlands_wells.geojson")]
+                return [
+                    base.fetch_wfs_geojson(
+                        http,
+                        url,
+                        dest_dir / "netherlands_wells.geojson",
+                        label="Netherlands NLOG wells",
+                    )
+                ]
         raise ValueError(f"unsupported geo kind: {kind!r}")  # pragma: no cover
 
     def parse_geo(self, kind: schema.GeoKind, paths: list[Path]) -> gpd.GeoDataFrame:

@@ -129,11 +129,17 @@ def test_norway_end_to_end_mock_ingest(tmp_path: Path) -> None:
                 200, content=(DATA_DIR / "sodir_field_production_sample.csv").read_bytes()
             )
         if "/MapServer/7100/query" in url:
-            return httpx2.Response(200, json=SODIR_FIELDS_GEOJSON)
+            return httpx2.Response(
+                200, json={**SODIR_FIELDS_GEOJSON, "exceededTransferLimit": False}
+            )
         if "/MapServer/6000/query" in url:
-            return httpx2.Response(200, json=SODIR_FACILITIES_GEOJSON)
+            return httpx2.Response(
+                200, json={**SODIR_FACILITIES_GEOJSON, "exceededTransferLimit": False}
+            )
         if "/MapServer/5000/query" in url:
-            return httpx2.Response(200, json=SODIR_WELLS_GEOJSON)
+            return httpx2.Response(
+                200, json={**SODIR_WELLS_GEOJSON, "exceededTransferLimit": False}
+            )
         return httpx2.Response(404)
 
     client = httpx2.Client(transport=httpx2.MockTransport(handler))

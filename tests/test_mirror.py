@@ -526,3 +526,72 @@ def test_mirror_hardening_url_year_scope_malformed_and_null_env(tmp_path: Path) 
         remote_manifest=None,
     )
     assert any("zero oil and gas" in msg for msg in issues)
+
+
+def test_sanity_gate_skips_unchanged_and_preexisting_historical_anomalies() -> None:
+    historical_entry = {
+        "path": "production/source=brazil/year=1998/data.parquet",
+        "sha256": "same-sha",
+        "bytes": 1234,
+        "rows": 500,
+        "months": 12,
+        "last_period": "1998-12-01",
+        "sum_rates": {"oil_prod": 1000.0, "gas_prod": 200.0},
+        "by_environment": {
+            "offshore": {
+                "rows": 300,
+                "months": 12,
+                "last_period": "1998-12-01",
+                "oil_prod": 800.0,
+                "gas_prod": 150.0,
+                "zero_hydrocarbon_months": 0,
+            },
+            "onshore": {
+                "rows": 200,
+                "months": 6,
+                "last_period": "1998-06-01",
+                "oil_prod": 200.0,
+                "gas_prod": 50.0,
+                "zero_hydrocarbon_months": 1,
+            },
+        },
+    }
+    remote = {
+        "schema_version": 2,
+        "sources": {"brazil": {"production": {"1998": historical_entry}, "geo": {}}},
+    }
+    # Identical historical partition must not block future publishes.
+    assert (
+        mirror.check_sanity_gate(
+            {"brazil": {"production": {"1998": dict(historical_entry)}, "geo": {}}},
+            remote,
+        )
+        == []
+    )
+
+    # Rewritten partition with the same pre-existing anomaly (not worsened) also passes.
+    recompressed = {**historical_entry, "sha256": "new-sha", "bytes": 1240}
+    assert (
+        mirror.check_sanity_gate(
+            {"brazil": {"production": {"1998": recompressed}, "geo": {}}},
+            remote,
+        )
+        == []
+    )
+
+    # Worsened zero_hydrocarbon_months on a changed partition is still caught.
+    worsened = {
+        **recompressed,
+        "by_environment": {
+            **historical_entry["by_environment"],
+            "onshore": {
+                **historical_entry["by_environment"]["onshore"],
+                "zero_hydrocarbon_months": 2,
+            },
+        },
+    }
+    issues = mirror.check_sanity_gate(
+        {"brazil": {"production": {"1998": worsened}, "geo": {}}},
+        remote,
+    )
+    assert any("brazil/1998 (onshore)" in msg and "zero oil and gas" in msg for msg in issues)

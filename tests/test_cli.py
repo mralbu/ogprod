@@ -132,3 +132,46 @@ def test_cli_validation_and_domain_errors_emit_clean_click_errors(tmp_path: Path
     )
     assert bad_audit.exit_code == 1
     assert "Error:" in bad_audit.output
+
+    typo_audit = runner.invoke(
+        cli, ["audit", "--source", "norwy", "--data-dir", str(tmp_path)], prog_name=APP_NAME
+    )
+    assert typo_audit.exit_code == 1
+    assert "unknown source" in typo_audit.output
+
+    pub_mirror = runner.invoke(
+        cli,
+        [
+            "ingest",
+            "brazil",
+            "--origin",
+            "publisher",
+            "--mirror",
+            "mralbu/ogprod",
+            "--data-dir",
+            str(tmp_path),
+        ],
+        prog_name=APP_NAME,
+    )
+    assert pub_mirror.exit_code == 1
+    assert "origin='mirror'" in pub_mirror.output
+
+    pub_rev = runner.invoke(
+        cli,
+        [
+            "ingest",
+            "brazil",
+            "--origin",
+            "publisher",
+            "--revision",
+            "v2",
+            "--data-dir",
+            str(tmp_path),
+        ],
+        prog_name=APP_NAME,
+    )
+    assert pub_rev.exit_code == 1
+    assert "origin='mirror'" in pub_rev.output
+
+    assert "git+https://github.com/mralbu/ogprod" in skill_text()
+    assert "uv tool install ogprod" not in skill_text()

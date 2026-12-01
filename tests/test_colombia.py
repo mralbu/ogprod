@@ -346,7 +346,9 @@ def test_fetch_and_parse_geo_fields_with_basins(tmp_path: Path) -> None:
         if colombia._GAS_DATASET_ID in url:
             return httpx2.Response(200, text=gas_csv)
         if "ANH_InsGDB/MapServer/4" in url:
-            return httpx2.Response(200, content=basins_bytes)
+            if "resultOffset=0" in url:
+                return httpx2.Response(200, content=basins_bytes)
+            return httpx2.Response(200, json={"type": "FeatureCollection", "features": []})
         if "Yacimientos/MapServer/WFSServer" in url:
             return httpx2.Response(200, content=yac_bytes)
         return httpx2.Response(404)
@@ -586,6 +588,7 @@ def test_fetch_wells_falls_back_to_anh_geovisor_on_sgc_error(
                 200,
                 json={
                     "type": "FeatureCollection",
+                    "exceededTransferLimit": False,
                     "features": [
                         {
                             "type": "Feature",
@@ -686,6 +689,7 @@ def test_colombia_arcgis_200_error_falls_back_to_anh_and_splits_on_limit(tmp_pat
                 200,
                 json={
                     "type": "FeatureCollection",
+                    "exceededTransferLimit": False,
                     "features": [
                         {
                             "type": "Feature",
@@ -745,6 +749,7 @@ def test_colombia_sgc_html_fallback_and_basins_pagination(tmp_path: Path) -> Non
                 200,
                 json={
                     "type": "FeatureCollection",
+                    "exceededTransferLimit": False,
                     "features": [
                         {
                             "type": "Feature",
@@ -819,3 +824,69 @@ def test_colombia_coerces_out_of_range_years() -> None:
     agg = colombia._aggregate_stream(df, value_col="produccion_bls", out_col="oil_bbl")
     assert len(agg) == 1
     assert agg.loc[0, "period"] == pd.Timestamp("2024-02-01")
+
+
+def test_colombia_raises_on_upstream_format_change() -> None:
+    src = colombia.Colombia()
+    # Renamed column in JSON bundle must fail loudly instead of returning 0 rows.
+    renamed = json.dumps(
+        {"oil": [{"field_new": "RUBIALES", "vigencia": "2024", "mes": "1"}]}
+    ).encode()
+    with pytest.raises(ValueError, match="missing required column"):
+        src.parse_production(io.BytesIO(renamed))
+
+    # Unparseable period values across all rows must fail loudly.
+    bad_dates = json.dumps(
+        {
+            "oil": [
+                {
+                    "campo": "RUBIALES",
+                    "vigencia": "2024-Q1",
+                    "mes": "ENERO",
+                    "produccion_bls": "1000",
+                }
+            ]
+        }
+    ).encode()
+    with pytest.raises(ValueError, match="0 valid"):
+        src.parse_production(io.BytesIO(bad_dates))
+
+    # Unparseable numeric values across all rows must fail loudly.
+    bad_nums = json.dumps(
+        {
+            "oil": [
+                {
+                    "campo": "RUBIALES",
+                    "vigencia": "2024",
+                    "mes": "1",
+                    "produccion_bls": "N/A",
+                }
+            ]
+        }
+    ).encode()
+    with pytest.raises(ValueError, match="no parseable numeric"):
+        src.parse_production(io.BytesIO(bad_nums))
+
+
+def test_colombia_grouped_csv_pagination_and_environment_rejection(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="does not support --environment"):
+        colombia.Colombia().discover_production(environment="onshore")
+
+    header = "campo,departamento,operadora,longitud,latitud,last_year\n"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if "%24offset=0" in url or "$offset=0" in url:
+            return httpx2.Response(200, text=header + "A,META,OP,-71.5,3.8,2026\n")
+        if "%24offset=1" in url or "$offset=1" in url:
+            return httpx2.Response(200, text=header + "B,META,OP,-71.6,3.9,2026\n")
+        return httpx2.Response(200, text=header)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    dl = colombia._fetch_socrata_grouped_csv(
+        client, colombia._OIL_DATASET_ID, tmp_path / "fields.csv", page_size=1
+    )
+    lines = dl.path.read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 3
+    assert lines[1].startswith("A,")
+    assert lines[2].startswith("B,")

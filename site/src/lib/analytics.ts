@@ -6,6 +6,7 @@ const SCRIPT_SRC = "https://gc.zgo.at/count.js";
 interface GoatCounterHit {
   path: string;
   title?: string;
+  referrer?: string;
   event?: boolean;
 }
 
@@ -20,10 +21,30 @@ declare global {
 }
 
 let enabled = false;
+let firstPageviewSent = false;
 let pending: GoatCounterHit[] = [];
 
 function segment(value: string): string {
   return encodeURIComponent(value.trim() || "-");
+}
+
+/** Strip query strings, fragments, and same-origin URLs from `document.referrer`. */
+export function sanitizeReferrer(rawReferrer: string, siteOrigin: string): string {
+  const trimmed = rawReferrer.trim();
+  if (!trimmed) return "";
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+  try {
+    if (url.origin === new URL(siteOrigin).origin) return "";
+  } catch {
+    return "";
+  }
+  return `${url.origin}${url.pathname}`;
 }
 
 /** Query-string-free virtual path for the explorer state, e.g. `/ANP/field/BUZIOS`. */
@@ -73,11 +94,15 @@ function send(hit: GoatCounterHit): void {
 }
 
 export function trackPageview(path: string): void {
-  send({ path });
+  const referrer = firstPageviewSent
+    ? ""
+    : sanitizeReferrer(document.referrer, window.location.origin);
+  firstPageviewSent = true;
+  send({ path, referrer });
 }
 
 export function trackEvent(name: string): void {
-  send({ path: name, title: name, event: true });
+  send({ path: name, title: name, referrer: "", event: true });
 }
 
 function onDocumentClick(e: MouseEvent): void {
@@ -90,8 +115,14 @@ function onDocumentClick(e: MouseEvent): void {
 
 function disableAnalytics(): void {
   enabled = false;
+  firstPageviewSent = false;
   pending = [];
   document.removeEventListener("click", onDocumentClick, { capture: true });
+}
+
+/** Reset module state between unit tests. */
+export function _resetAnalyticsForTests(): void {
+  disableAnalytics();
 }
 
 /**

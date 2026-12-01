@@ -1,6 +1,6 @@
 import { Loader2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DashboardPane } from "./components/DashboardPane";
+import { DashboardPane, toggleProductSelection } from "./components/DashboardPane";
 import { MapPane } from "./components/MapPane";
 import { TopBar } from "./components/TopBar";
 import { selectionToPath, trackPageview } from "./lib/analytics";
@@ -25,6 +25,23 @@ import type {
 } from "./types/data";
 
 const PAGEVIEW_DEBOUNCE_MS = 1500;
+
+/** Merge search-index metadata into a well selection without dropping tile-supplied fields. */
+export function hydrateWellSelection(
+  selection: Extract<EntitySelection, { kind: "well" }>,
+  hit: SearchEntry,
+): Extract<EntitySelection, { kind: "well" }> {
+  return {
+    ...selection,
+    name: selection.name ?? hit.n,
+    fieldName: selection.fieldName ?? hit.f,
+    basin: selection.basin ?? hit.b,
+    firstYear: selection.firstYear ?? hit.fy,
+    lastYear: selection.lastYear ?? hit.ly,
+    lon: selection.lon ?? hit.lon,
+    lat: selection.lat ?? hit.lat,
+  };
+}
 
 export function App() {
   const initial = useMemo(() => parseUrlState(window.location.search), []);
@@ -220,18 +237,7 @@ export function App() {
               (e) => e.t === "well" && e.s === selection.source && e.id === selection.id,
             );
             if (hit) {
-              setSelection({
-                kind: "well",
-                source: selection.source,
-                id: selection.id,
-                name: selection.name ?? hit.n,
-                fieldName: selection.fieldName ?? hit.f,
-                basin: selection.basin ?? hit.b,
-                firstYear: hit.fy,
-                lastYear: hit.ly,
-                lon: selection.lon ?? hit.lon,
-                lat: selection.lat ?? hit.lat,
-              });
+              setSelection(hydrateWellSelection(selection, hit));
               return;
             }
             runWellQuery(undefined, undefined);
@@ -310,24 +316,24 @@ export function App() {
   const isAllSourcesOverview = activeSource === null && selection.kind === "overview";
 
   const handleToggleProduct = useCallback(
-    (col: ChartSeriesKey) => {
-      if (isAllSourcesOverview) {
-        setActiveProducts([col]);
-        return;
-      }
-      setActiveProducts((prev) => {
-        if (prev.includes(col)) {
-          return prev.length > 1 ? prev.filter((c) => c !== col) : prev;
-        }
-        return [...prev, col];
-      });
+    (col: ChartSeriesKey, displayed?: readonly ChartSeriesKey[]) => {
+      setActiveProducts((prev) =>
+        toggleProductSelection(
+          displayed && displayed.length > 0 ? displayed : prev,
+          col,
+          isAllSourcesOverview,
+        ),
+      );
     },
     [isAllSourcesOverview],
   );
 
   if (bootError) {
     return (
-      <main className="flex h-screen flex-col items-center justify-center bg-[#f4f5f7] p-6 text-center">
+      <main
+        role="alert"
+        className="flex h-screen flex-col items-center justify-center bg-[#f4f5f7] p-6 text-center"
+      >
         <h1 className="text-lg font-semibold text-slate-900">ogprod data bundle not found</h1>
         <p className="mt-2 max-w-md text-xs text-slate-600">{bootError}</p>
         <p className="mt-3 rounded bg-slate-200/70 px-3 py-1.5 font-mono text-xs text-slate-800">
@@ -339,8 +345,12 @@ export function App() {
 
   if (!meta) {
     return (
-      <main className="flex h-screen items-center justify-center bg-[#f4f5f7] text-xs text-slate-500">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin text-cyan-700" />
+      <main
+        role="status"
+        aria-live="polite"
+        className="flex h-screen items-center justify-center bg-[#f4f5f7] text-xs text-slate-500"
+      >
+        <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin text-cyan-700" />
         Loading ogprod explorer…
       </main>
     );

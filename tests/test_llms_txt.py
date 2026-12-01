@@ -126,6 +126,9 @@ def test_render_llms_txt_structural_invariants(source_ids: list[str], site_url: 
     assert not text.endswith("\n\n")
     assert "`bbl/d`" in text
     assert "`e3m3/d`" in text
+    assert "git+https://github.com/mralbu/ogprod" in text
+    assert "uvx ogprod" not in text
+    assert "uv tool install ogprod" not in text
     assert f"[meta.json]({expected_base}data/meta.json)" in text
     assert (
         f"[rollups/country_monthly.json]({expected_base}data/rollups/country_monthly.json)" in text

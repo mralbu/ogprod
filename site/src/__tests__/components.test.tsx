@@ -139,9 +139,9 @@ vi.mock("../lib/echarts", () => ({
   },
 }));
 
-import { App } from "../App";
+import { App, hydrateWellSelection } from "../App";
 import { DashboardHeader } from "../components/DashboardHeader";
-import { DashboardPane } from "../components/DashboardPane";
+import { DashboardPane, toggleProductSelection } from "../components/DashboardPane";
 import { KpiStrip } from "../components/KpiStrip";
 import { MapPane } from "../components/MapPane";
 import { OverviewLeaderboards } from "../components/OverviewLeaderboards";
@@ -472,6 +472,32 @@ describe("OverviewLeaderboards", () => {
     expect(bodyRows[0].textContent).toContain("—");
     expect(bodyRows[1].textContent).toContain("Gas Basin A");
   });
+
+  it("ranks active basins ahead of retired basins with older last periods", () => {
+    render(
+      <OverviewLeaderboards
+        sources={SEVEN_SOURCES}
+        activeSource="brazil"
+        unitSystem="oilfield_e3m3"
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        basinMonthly={{
+          brazil: {
+            "Retired Giant": [{ p: "2008-06-01", oil_prod: 900_000, gas_prod: 40_000 }],
+            "Active Basin": [{ p: "2026-01-01", oil_prod: 120_000, gas_prod: 5_000 }],
+          },
+        }}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Basins & Areas" }));
+    const bodyRows = Array.from(document.querySelectorAll("tbody tr"));
+    expect(bodyRows).toHaveLength(2);
+    expect(bodyRows[0].textContent).toContain("Active Basin");
+    expect(bodyRows[1].textContent).toContain("Retired Giant");
+    expect(bodyRows[1].textContent).toContain("—");
+  });
 });
 
 describe("MapPane popup DOM escaping", () => {
@@ -563,6 +589,34 @@ describe("App integration", () => {
       );
     });
     expect(screen.getByText("7-BUZ-1-RJS")).toBeTruthy();
+
+    // Hydrating a map-clicked well from search/index.json must preserve tile-supplied status and liftMethod.
+    const hydrated = hydrateWellSelection(
+      {
+        kind: "well",
+        source: "brazil",
+        id: "7-BUZ-1-RJS",
+        name: "7-BUZ-1-RJS",
+        status: "Produzindo",
+        liftMethod: "Gás Lift Contínuo",
+      },
+      {
+        t: "well",
+        s: "brazil",
+        id: "7-BUZ-1-RJS",
+        n: "7-BUZ-1-RJS",
+        f: "Búzios",
+        b: "Santos",
+        fy: 2024,
+        ly: 2026,
+        lon: -42.52,
+        lat: -24.58,
+      },
+    );
+    expect(hydrated.status).toBe("Produzindo");
+    expect(hydrated.liftMethod).toBe("Gás Lift Contínuo");
+    expect(hydrated.firstYear).toBe(2024);
+    expect(hydrated.lastYear).toBe(2026);
   });
 
   it("shows error state and disables export buttons when a field shard fails to load", async () => {
@@ -807,5 +861,159 @@ describe("DashboardPane, KpiStrip, and UtilizationChart", () => {
     expect(opt.series[0].markLine.data).toEqual([{ yAxis: 100 }]);
     unmount();
     expect(mockChartDispose).toHaveBeenCalledOnce();
+  });
+
+  it("toggles products based on displayed fallback rather than stale activeProducts", () => {
+    let active: import("../types/data").ChartSeriesKey[] = ["water_inj"];
+    const onToggle = vi.fn(
+      (
+        col: import("../types/data").ChartSeriesKey,
+        displayed?: readonly import("../types/data").ChartSeriesKey[],
+      ) => {
+        active = toggleProductSelection(displayed && displayed.length > 0 ? displayed : active, col, false);
+      },
+    );
+    render(
+      <DashboardPane
+        meta={TEST_META}
+        activeSource="brazil"
+        selection={{ kind: "overview" }}
+        unitSystem="oilfield_e3m3"
+        activeProducts={active}
+        onToggleProduct={onToggle}
+        onSelectEntity={vi.fn()}
+        countryMonthly={{
+          brazil: [{ p: "2026-01-01", oil_prod: 100_000, gas_prod: 5_000, water_prod: 20_000 }],
+        }}
+        basinMonthly={{}}
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        series={[{ p: "2026-01-01", oil_prod: 100_000, gas_prod: 5_000, water_prod: 20_000 }]}
+        loadingSeries={false}
+        seriesError={null}
+        wellNoSeriesReason={null}
+        wellPartitionsQueried={null}
+      />,
+    );
+
+    // Fallback displays Oil and Gas as pressed while activeProducts only held unavailable water_inj.
+    const oilBtn = screen.getByRole("button", { name: "Oil" });
+    const gasBtn = screen.getByRole("button", { name: "Gas" });
+    expect(oilBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(gasBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Clicking Oil must turn Oil off and keep Gas on (not hide Gas).
+    fireEvent.click(oilBtn);
+    expect(onToggle).toHaveBeenCalledWith("oil_prod", ["oil_prod", "gas_prod"]);
+    expect(active).toEqual(["gas_prod"]);
+  });
+
+  it("exposes accessible labels on charts, leaderboard rows, loading/error states, and converts metric units", () => {
+    // 1. TimeSeriesChart & UtilizationChart expose role="img" + aria-label.
+    const { rerender } = render(
+      <DashboardPane
+        meta={TEST_META}
+        activeSource="brazil"
+        selection={{ kind: "overview" }}
+        unitSystem="metric_m3"
+        activeProducts={["oil_prod"]}
+        onToggleProduct={vi.fn()}
+        onSelectEntity={vi.fn()}
+        countryMonthly={{ brazil: [{ p: "2026-01-01", oil_prod: 100_000 }] }}
+        basinMonthly={{}}
+        fieldsSummary={[
+          {
+            source: "brazil",
+            field_id: "BUZIOS",
+            field_name: "BÚZIOS",
+            basin: "Santos",
+            region: "Rio de Janeiro",
+            environment: "offshore",
+            operator: "Petrobras",
+            status: "Produzindo",
+            water_depth_m: 1900,
+            area_km2: 200,
+            first_year: 2018,
+            last_year: 2026,
+            latest_period: "2026-01-01",
+            cum_oil_mmbbl: 100.0,
+            latest_oil_bpd: 700_000,
+            latest_gas_e3m3d: 25_000,
+            lon: -42.5,
+            lat: -24.6,
+          },
+        ]}
+        facilitiesSummary={[]}
+        series={[{ p: "2026-01-01", oil_prod: 100_000 }]}
+        loadingSeries={false}
+        seriesError={null}
+        wellNoSeriesReason={null}
+        wellPartitionsQueried={null}
+      />,
+    );
+    expect(screen.getByRole("img", { name: /Monthly production time-series chart/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Inspect field BÚZIOS" })).toBeTruthy();
+    expect(screen.getByText("Cum. Oil (Mm³)")).toBeTruthy();
+    expect(screen.getByText("15.9M")).toBeTruthy();
+
+    // 2. Loading and error states use role="status" and role="alert".
+    rerender(
+      <DashboardPane
+        meta={TEST_META}
+        activeSource="brazil"
+        selection={{ kind: "overview" }}
+        unitSystem="metric_m3"
+        activeProducts={["oil_prod"]}
+        onToggleProduct={vi.fn()}
+        onSelectEntity={vi.fn()}
+        countryMonthly={{}}
+        basinMonthly={{}}
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        series={[]}
+        loadingSeries={true}
+        seriesError={null}
+        wellNoSeriesReason={null}
+        wellPartitionsQueried={null}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toContain("Loading monthly series");
+
+    rerender(
+      <DashboardPane
+        meta={TEST_META}
+        activeSource="brazil"
+        selection={{ kind: "overview" }}
+        unitSystem="metric_m3"
+        activeProducts={["oil_prod"]}
+        onToggleProduct={vi.fn()}
+        onSelectEntity={vi.fn()}
+        countryMonthly={{}}
+        basinMonthly={{}}
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        series={[]}
+        loadingSeries={false}
+        seriesError="Network timeout"
+        wellNoSeriesReason={null}
+        wellPartitionsQueried={null}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toContain("Network timeout");
+
+    // 3. KpiStrip field cumulative oil respects metric_m3, and MapPane legend converts stops.
+    const { container: mapContainer } = render(
+      <MapPane
+        meta={TEST_META}
+        activeSource={null}
+        selection={{ kind: "overview" }}
+        unitSystem="metric_m3"
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+    expect(mapContainer.textContent).toContain("40k+ m³/d");
+    expect(mapContainer.textContent).not.toContain("250k+ bbl/d");
   });
 });

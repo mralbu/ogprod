@@ -566,29 +566,45 @@ def compute_geo_stats(
     }
 
 
+def _env_lag_months(part_last: Any, env_stats: Any) -> int:
+    if not part_last or not isinstance(env_stats, dict):
+        return 0
+    env_last = env_stats.get("last_period")
+    if not env_last:
+        return 0
+    return max(0, _month_index(str(part_last)) - _month_index(str(env_last)))
+
+
 def _check_intrinsic_partition_health(
     source: str,
     year_key: str,
     new_entry: dict[str, Any],
+    old_entry: dict[str, Any] | None = None,
 ) -> list[str]:
     issues: list[str] = []
     by_env = new_entry.get("by_environment") or {}
     part_last = new_entry.get("last_period")
+    old_by_env = (old_entry or {}).get("by_environment") or {}
+    old_part_last = (old_entry or {}).get("last_period")
     for env_name, env_stats in sorted(by_env.items()):
+        old_env = old_by_env.get(env_name) if isinstance(old_by_env, dict) else None
         zero_m = int(env_stats.get("zero_hydrocarbon_months", 0))
-        if zero_m > 0:
+        old_zero_m = (
+            int(old_env.get("zero_hydrocarbon_months", 0)) if isinstance(old_env, dict) else 0
+        )
+        if zero_m > 0 and (old_entry is None or zero_m > old_zero_m):
             issues.append(
                 f"{source}/{year_key} ({env_name}): {zero_m} month(s) with zero oil and gas "
                 "in an active producing year"
             )
-        env_last = env_stats.get("last_period")
-        if part_last and env_last:
-            lag = _month_index(str(part_last)) - _month_index(str(env_last))
-            if lag >= 3:
-                issues.append(
-                    f"{source}/{year_key} ({env_name}): ends {lag} month(s) before partition "
-                    f"last_period ({env_last} vs {part_last})"
-                )
+        lag = _env_lag_months(part_last, env_stats)
+        old_lag = _env_lag_months(old_part_last, old_env)
+        if lag >= 3 and (old_entry is None or lag > old_lag):
+            env_last = env_stats.get("last_period")
+            issues.append(
+                f"{source}/{year_key} ({env_name}): ends {lag} month(s) before partition "
+                f"last_period ({env_last} vs {part_last})"
+            )
     return issues
 
 
@@ -628,7 +644,9 @@ def _check_production_entry(
     if new_entry.get("rows", 0) <= 0 or new_entry.get("bytes", 0) <= 0:
         issues.append(f"{source}/{year_key}: empty production partition")
         return issues
-    issues.extend(_check_intrinsic_partition_health(source, year_key, new_entry))
+    if _entry_unchanged(old_entry, new_entry):
+        return issues
+    issues.extend(_check_intrinsic_partition_health(source, year_key, new_entry, old_entry))
     if old_entry is None:
         return issues
     old_rows = int(old_entry.get("rows", 0))
@@ -671,7 +689,7 @@ def _check_geo_entry(
 ) -> list[str]:
     if new_entry.get("rows", 0) <= 0 or new_entry.get("bytes", 0) <= 0:
         return [f"{source}/geo/{kind}: empty geo file"]
-    if old_entry is None:
+    if old_entry is None or _entry_unchanged(old_entry, new_entry):
         return []
     old_rows = int(old_entry.get("rows", 0))
     new_rows = int(new_entry["rows"])

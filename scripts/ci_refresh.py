@@ -8,14 +8,18 @@ v2 mirror before the script exits non-zero so GitHub Actions alerts the maintain
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ogprod import sources, store
 from scripts import publish_mirror
+
+_DEFAULT_STATE_FILENAME = ".ci_refresh_state.json"
 
 #: Default sources refreshed on GitHub Actions; Brazil (ADR 0002) and Argentina
 #: (datos.energia.gob.ar timeouts from cloud/non-AR IPs) are excluded.
@@ -91,8 +95,10 @@ def _publish_with_sanity_isolation(
     repo_id: str | None,
     succeeded: list[str],
     failed: dict[str, str],
+    selected_years: list[int] | None,
     dry_run: bool,
     force: bool,
+    force_sources: list[str] | None,
     prune_legacy: bool,
     update_card: bool,
     tag: str | None,
@@ -104,16 +110,20 @@ def _publish_with_sanity_isolation(
                 + ", ".join(sorted(failed))
             )
         try:
-            return publisher(
-                data_dir=data_dir,
-                repo_id=repo_id,
-                selected_sources=None if prune_legacy else list(succeeded),
-                dry_run=dry_run,
-                force=force,
-                prune_legacy=prune_legacy,
-                update_card=update_card,
-                tag=tag,
-            )
+            kwargs: dict[str, Any] = {
+                "data_dir": data_dir,
+                "repo_id": repo_id,
+                "selected_sources": None if prune_legacy else list(succeeded),
+                "selected_years": selected_years,
+                "dry_run": dry_run,
+                "force": force,
+                "prune_legacy": prune_legacy,
+                "update_card": update_card,
+                "tag": tag,
+            }
+            if force_sources:
+                kwargs["force_sources"] = list(force_sources)
+            return publisher(**kwargs)
         except publish_mirror.SanityGateError as err:
             bad = [s for s in err.failed_sources if s in succeeded]
             if not bad:
@@ -126,26 +136,23 @@ def _publish_with_sanity_isolation(
     return None
 
 
-def run_refresh(
+def _state_path(data_dir: str | Path, state_file: Path | None) -> Path:
+    return state_file if state_file is not None else Path(data_dir) / _DEFAULT_STATE_FILENAME
+
+
+def ingest_sources(
     selected_sources: list[str],
     *,
     data_dir: str | Path = "./data",
-    repo_id: str | None = None,
     recent: bool = True,
     geo_layers: bool = True,
-    dry_run: bool = False,
-    force: bool = False,
     prune_legacy: bool = False,
-    update_card: bool = False,
-    tag: str | None = None,
     db: store.Store | None = None,
-    publish_fn: Any = None,
-) -> RefreshOutcome:
-    """Ingest each source with fault isolation, then publish healthy sources."""
+) -> tuple[list[str], dict[str, str], list[int] | None]:
+    """Ingest each source with per-source fault isolation (no HF_TOKEN needed)."""
     if prune_legacy:
         _validate_prune_legacy(selected_sources, recent=recent)
     target_db = db if db is not None else store.Store(data_dir)
-    publisher = publish_fn if publish_fn is not None else publish_mirror.publish_store
 
     succeeded: list[str] = []
     failed: dict[str, str] = {}
@@ -169,26 +176,134 @@ def run_refresh(
             failed[src] = f"{type(err).__name__}: {err}"
             print(f"[error] {src} failed: {failed[src]}", file=sys.stderr)
 
+    current_year = datetime.now(tz=UTC).year
+    selected_years = [current_year - 1, current_year] if recent else None
+    return succeeded, failed, selected_years
+
+
+def publish_ingested(
+    succeeded: list[str],
+    failed: dict[str, str],
+    *,
+    data_dir: str | Path = "./data",
+    repo_id: str | None = None,
+    selected_years: list[int] | None = None,
+    dry_run: bool = False,
+    force: bool = False,
+    force_sources: list[str] | None = None,
+    prune_legacy: bool = False,
+    update_card: bool = False,
+    tag: str | None = None,
+    publish_fn: Any = None,
+) -> RefreshOutcome:
+    """Publish previously ingested healthy sources with per-source sanity isolation."""
+    publisher = publish_fn if publish_fn is not None else publish_mirror.publish_store
+    ok_list = list(succeeded)
+    err_map = dict(failed)
     pub_result = _publish_with_sanity_isolation(
         publisher,
-        data_dir=target_db.root,
+        data_dir=Path(data_dir),
         repo_id=repo_id,
-        succeeded=succeeded,
-        failed=failed,
+        succeeded=ok_list,
+        failed=err_map,
+        selected_years=selected_years,
         dry_run=dry_run,
         force=force,
+        force_sources=force_sources,
         prune_legacy=prune_legacy,
         update_card=update_card,
         tag=tag,
     )
+    _emit_output("succeeded", ",".join(ok_list))
+    _emit_output("failed", ",".join(sorted(err_map)))
+    return RefreshOutcome(succeeded=tuple(ok_list), failed=err_map, publish=pub_result)
 
-    _emit_output("succeeded", ",".join(succeeded))
-    _emit_output("failed", ",".join(sorted(failed)))
-    return RefreshOutcome(succeeded=tuple(succeeded), failed=failed, publish=pub_result)
+
+def _save_ingest_state(
+    path: Path,
+    *,
+    succeeded: list[str],
+    failed: dict[str, str],
+    selected_years: list[int] | None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "succeeded": succeeded,
+        "failed": failed,
+        "selected_years": selected_years,
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _load_ingest_state(path: Path) -> tuple[list[str], dict[str, str], list[int] | None]:
+    if not path.exists():
+        raise ValueError(f"ingest state file not found: {path} (run --phase ingest first)")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"invalid ingest state file: {path}")
+    succeeded = [str(s) for s in payload.get("succeeded") or []]
+    failed = {str(k): str(v) for k, v in (payload.get("failed") or {}).items()}
+    raw_years = payload.get("selected_years")
+    selected_years = [int(y) for y in raw_years] if raw_years is not None else None
+    return succeeded, failed, selected_years
+
+
+def run_refresh(
+    selected_sources: list[str],
+    *,
+    data_dir: str | Path = "./data",
+    repo_id: str | None = None,
+    recent: bool = True,
+    geo_layers: bool = True,
+    dry_run: bool = False,
+    force: bool = False,
+    force_sources: list[str] | None = None,
+    prune_legacy: bool = False,
+    update_card: bool = False,
+    tag: str | None = None,
+    db: store.Store | None = None,
+    publish_fn: Any = None,
+) -> RefreshOutcome:
+    """Ingest each source with fault isolation, then publish healthy sources."""
+    target_root = db.root if db is not None else Path(data_dir)
+    succeeded, failed, selected_years = ingest_sources(
+        selected_sources,
+        data_dir=target_root,
+        recent=recent,
+        geo_layers=geo_layers,
+        prune_legacy=prune_legacy,
+        db=db,
+    )
+    return publish_ingested(
+        succeeded,
+        failed,
+        data_dir=target_root,
+        repo_id=repo_id,
+        selected_years=selected_years,
+        dry_run=dry_run,
+        force=force,
+        force_sources=force_sources,
+        prune_legacy=prune_legacy,
+        update_card=update_card,
+        tag=tag,
+        publish_fn=publish_fn,
+    )
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fault-isolated CI refresh and mirror publish.")
+    parser.add_argument(
+        "--phase",
+        choices=("all", "ingest", "publish"),
+        default="all",
+        help="Run both phases ('all'), only regulator ingest ('ingest'), or only HF publish.",
+    )
+    parser.add_argument(
+        "--state-file",
+        type=Path,
+        default=None,
+        help="JSON handoff file between --phase ingest and --phase publish.",
+    )
     parser.add_argument(
         "--sources",
         default=",".join(DEFAULT_CI_SOURCES),
@@ -204,6 +319,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-geo", action="store_true", help="Skip geospatial layer refresh.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--force-sources",
+        default=None,
+        help="Comma-separated source list (or 'all') to override sanity gates for.",
+    )
     parser.add_argument("--prune-legacy", action="store_true")
     parser.add_argument(
         "--update-card",
@@ -214,21 +334,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(argv)
-    selected = resolve_source_list(args.sources)
-    outcome = run_refresh(
-        selected,
-        data_dir=args.data_dir,
-        repo_id=args.repo,
-        recent=not args.full_history,
-        geo_layers=not args.no_geo,
-        dry_run=args.dry_run,
-        force=args.force,
-        prune_legacy=args.prune_legacy,
-        update_card=args.update_card,
-        tag=args.tag,
-    )
+def _finish_outcome(outcome: RefreshOutcome) -> int:
     if outcome.publish is not None:
         print(
             f"publish {outcome.publish.repo_id}: changed={outcome.publish.changed} "
@@ -239,6 +345,61 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refresh completed with failures: {outcome.failed}", file=sys.stderr)
         return 1
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    state_file = _state_path(args.data_dir, args.state_file)
+    if args.phase == "ingest":
+        selected = resolve_source_list(args.sources)
+        succeeded, failed, selected_years = ingest_sources(
+            selected,
+            data_dir=args.data_dir,
+            recent=not args.full_history,
+            geo_layers=not args.no_geo,
+            prune_legacy=args.prune_legacy,
+        )
+        _save_ingest_state(
+            state_file,
+            succeeded=succeeded,
+            failed=failed,
+            selected_years=selected_years,
+        )
+        return 0
+
+    forced = resolve_source_list(args.force_sources) if args.force_sources else None
+    if args.phase == "publish":
+        succeeded, failed, selected_years = _load_ingest_state(state_file)
+        outcome = publish_ingested(
+            succeeded,
+            failed,
+            data_dir=args.data_dir,
+            repo_id=args.repo,
+            selected_years=selected_years,
+            dry_run=args.dry_run,
+            force=args.force,
+            force_sources=forced,
+            prune_legacy=args.prune_legacy,
+            update_card=args.update_card,
+            tag=args.tag,
+        )
+        return _finish_outcome(outcome)
+
+    selected = resolve_source_list(args.sources)
+    outcome = run_refresh(
+        selected,
+        data_dir=args.data_dir,
+        repo_id=args.repo,
+        recent=not args.full_history,
+        geo_layers=not args.no_geo,
+        dry_run=args.dry_run,
+        force=args.force,
+        force_sources=forced,
+        prune_legacy=args.prune_legacy,
+        update_card=args.update_card,
+        tag=args.tag,
+    )
+    return _finish_outcome(outcome)
 
 
 if __name__ == "__main__":

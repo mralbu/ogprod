@@ -26,6 +26,9 @@ def test_normalize_key_is_idempotent_and_ascii(text: str) -> None:
 def test_normalize_key_accents_and_none() -> None:
     assert schema.normalize_key("Búzios  Sul") == "BUZIOS SUL"
     assert schema.normalize_key("  FPSO  Almirante Tamandaré ") == "FPSO ALMIRANTE TAMANDARE"
+    assert schema.normalize_key("Snøhvit") == "SNOHVIT"
+    assert schema.normalize_key("Ægir / Œst / Straße") == "AEGIR / OEST / STRASSE"
+    assert schema.normalize_key("Łódź Đakovo Þór") == "LODZ DAKOVO THOR"
     assert schema.normalize_key(None) == ""
 
 

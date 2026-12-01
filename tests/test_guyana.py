@@ -58,18 +58,19 @@ def test_parse_production_bundle_rates_and_dedup() -> None:
     expected_dec_gas = 100.0 * units.volume_factor("mcf", "e3m3")
     assert dec_block.iloc[0]["gas_prod"] == pytest.approx(expected_dec_gas, rel=1e-4)
 
-    # Oct 2026: duplicate 02-Oct-2026 keeps last row (120.0), so Destiny = (115 + 120) * 1000 / 31.
+    # Oct 2026 is the latest partial month (2 of 31 days reported -> divide by 2 elapsed days).
+    # Duplicate 02-Oct-2026 keeps last row (120.0), so Destiny = (115 + 120) * 1000 / 2.
     oct_destiny = df[(df["period"] == date(2026, 10, 1)) & (df["facility_id"] == "LIZA_DESTINY")]
     assert oct_destiny.iloc[0]["oil_prod"] == pytest.approx(
-        (115.0 + 120.0) * 1000.0 / 31.0, rel=1e-4
+        (115.0 + 120.0) * 1000.0 / 2.0, rel=1e-4
     )
 
-    # Oct 2026 block water: 300k/31 bbl/d produced, 1.4M/31 bbl/d injected.
+    # Oct 2026 block water: 300k/2 bbl/d produced, 1.4M/2 bbl/d injected.
     oct_block = df[(df["period"] == date(2026, 10, 1)) & (df["entity_id"] == "STABROEK")]
-    assert oct_block.iloc[0]["water_prod"] == pytest.approx(300_000.0 / 31.0, rel=1e-4)
-    assert oct_block.iloc[0]["water_inj"] == pytest.approx(1_400_000.0 / 31.0, rel=1e-4)
+    assert oct_block.iloc[0]["water_prod"] == pytest.approx(300_000.0 / 2.0, rel=1e-4)
+    assert oct_block.iloc[0]["water_inj"] == pytest.approx(1_400_000.0 / 2.0, rel=1e-4)
     assert oct_block.iloc[0]["gas_inj"] == pytest.approx(
-        (2_200_000.0 / 31.0) * units.volume_factor("mcf", "e3m3"), rel=1e-4
+        (2_200_000.0 / 2.0) * units.volume_factor("mcf", "e3m3"), rel=1e-4
     )
 
 
@@ -80,11 +81,11 @@ def test_parse_standalone_csv_and_future_fpsos() -> None:
     uaru = df[df["facility_id"] == "ERREA_WITTU"]
     assert len(uaru) == 1
     assert uaru.iloc[0]["field_id"] == "UARU"
-    assert uaru.iloc[0]["oil_prod"] == pytest.approx(150_000.0 / 30.0, rel=1e-4)
+    assert uaru.iloc[0]["oil_prod"] == pytest.approx(150_000.0 / 16.0, rel=1e-4)
 
     future = df[df["facility_id"] == "FUTURE_VESSEL"]
     assert len(future) == 1
-    assert future.iloc[0]["oil_prod"] == pytest.approx(30_000.0 / 30.0, rel=1e-4)
+    assert future.iloc[0]["oil_prod"] == pytest.approx(30_000.0 / 16.0, rel=1e-4)
 
 
 @given(
@@ -100,28 +101,65 @@ def test_dms_to_decimal_invariants(degrees: int, minutes: int, seconds: float) -
 
 
 @given(
-    year=st.integers(min_value=2020, max_value=2026),
+    year=st.integers(min_value=2020, max_value=2025),
     month=st.integers(min_value=1, max_value=12),
-    daily_kbbl=st.lists(
-        st.floats(min_value=0.1, max_value=500.0, allow_nan=False, allow_infinity=False),
-        min_size=1,
-        max_size=28,
-    ),
+    hist_rate=st.floats(min_value=1.0, max_value=500.0, allow_nan=False, allow_infinity=False),
+    elapsed_days=st.integers(min_value=1, max_value=28),
+    latest_daily=st.floats(min_value=1.0, max_value=500.0, allow_nan=False, allow_infinity=False),
 )
 @settings(max_examples=40)
 def test_daily_to_monthly_calendar_rate_property(
     year: int,
     month: int,
-    daily_kbbl: list[float],
+    hist_rate: float,
+    elapsed_days: int,
+    latest_daily: float,
 ) -> None:
+    """Historical months divide by days_in_month; the latest partial month uses elapsed days."""
+    hist_days = units.days_in_month(year, month)
+    next_year, next_month = (year + 1, 1) if month == 12 else (year, month + 1)
     lines = ["Date,Destiny_(kbbl)"]
-    for day, val in enumerate(daily_kbbl, start=1):
-        lines.append(f"{year:04d}-{month:02d}-{day:02d},{val:.4f}")
+    for day in range(1, hist_days + 1):
+        lines.append(f"{year:04d}-{month:02d}-{day:02d},{hist_rate:.4f}")
+    for day in range(1, elapsed_days + 1):
+        lines.append(f"{next_year:04d}-{next_month:02d}-{day:02d},{latest_daily:.4f}")
+    # Pre-filled trailing blank rows must not inflate the elapsed-day denominator.
+    lines.append(f"{next_year:04d}-{next_month:02d}-28,")
+
     table = guyana.parse_production(io.BytesIO("\n".join(lines).encode("utf-8")))
-    df = table.to_pandas()
-    assert len(df) == 1
-    expected = (sum(round(v, 4) for v in daily_kbbl) * 1000.0) / units.days_in_month(year, month)
-    assert df.iloc[0]["oil_prod"] == pytest.approx(expected, rel=1e-4)
+    df = table.to_pandas().sort_values("period").reset_index(drop=True)
+    assert len(df) == 2
+    assert df.loc[0, "oil_prod"] == pytest.approx(round(hist_rate, 4) * 1000.0, rel=1e-4)
+    assert df.loc[1, "oil_prod"] == pytest.approx(round(latest_daily, 4) * 1000.0, rel=1e-4)
+
+
+@given(
+    whole=st.integers(min_value=1_000, max_value=9_999_999),
+    frac=st.integers(min_value=0, max_value=99),
+)
+@settings(max_examples=40)
+def test_guyana_thousands_separator_property(whole: int, frac: int) -> None:
+    """Comma-grouped numbers in Guyana CSVs parse identically to ungrouped numbers."""
+    plain = f"{whole}.{frac:02d}"
+    grouped = f"{whole:,}.{frac:02d}"
+    bundle_plain = {
+        "oil_fpso_csv": f"Date,Destiny_(kbbl)\n2026-10-01,{plain}\n",
+        "gas_prod_csv": f"Date,Daily Reported Produced Gas (kscf)\n2026-10-01,{plain}\n",
+    }
+    bundle_grouped = {
+        "oil_fpso_csv": f'Date,Destiny_(kbbl)\n2026-10-01,"{grouped}"\n',
+        "gas_prod_csv": f'Date,Daily Reported Produced Gas (kscf)\n2026-10-01,"{grouped}"\n',
+    }
+    df_plain = guyana.parse_production(io.BytesIO(json.dumps(bundle_plain).encode())).to_pandas()
+    df_grouped = guyana.parse_production(
+        io.BytesIO(json.dumps(bundle_grouped).encode())
+    ).to_pandas()
+    assert df_grouped["oil_prod"].dropna().iloc[0] == pytest.approx(
+        df_plain["oil_prod"].dropna().iloc[0], rel=1e-6
+    )
+    assert df_grouped["gas_prod"].dropna().iloc[0] == pytest.approx(
+        df_plain["gas_prod"].dropna().iloc[0], rel=1e-6
+    )
 
 
 def test_curated_geo_fields_and_facilities(tmp_path: Path) -> None:
@@ -228,7 +266,7 @@ def test_guyana_utf8_bom_and_duplicate_fpso_columns(tmp_path: Path) -> None:
     df = table.to_pandas()
     assert len(df) == 1
     assert df.loc[0, "facility_id"] == "LIZA_DESTINY"
-    assert df.loc[0, "oil_prod"] == pytest.approx(3000.0, rel=1e-4)
+    assert df.loc[0, "oil_prod"] == pytest.approx(93000.0, rel=1e-4)
 
     bundle_bytes = b"\xef\xbb\xbf" + json.dumps({"oil_fpso_csv": csv_text}).encode("utf-8")
     bundle_table = guyana.parse_production(io.BytesIO(bundle_bytes))
