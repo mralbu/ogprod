@@ -120,6 +120,11 @@ complete terms.
   - Attribution: Credit Ministero dell'Ambiente e della Sicurezza Energetica (MASE — UNMIG),
     normalized by `ogprod` (liquids converted from mass `kg` using standard Energy Institute / BP
     & IEA factors per ADR 0013).
+- **`us-ak` — AOGCC / ADNR (Alaska):**
+  - Portal: [AOGCC Public Data & Bulk Extracts][ak-prod] & [ADNR Division of Oil & Gas GIS][ak-gis]
+  - Terms: State of Alaska Public Records (public domain with standard agency disclaimer)
+  - Attribution: Credit Alaska Oil and Gas Conservation Commission (AOGCC) and Alaska Department
+    of Natural Resources (ADNR) Division of Oil & Gas.
 
 [anp-portal]: https://www.gov.br/anp/pt-br/centrais-de-conteudo/dados-abertos/fase-de-desenvolvimento-e-producao
 [br-decree]: https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2016/decreto/d8777.htm
@@ -144,6 +149,8 @@ complete terms.
 [cc-by-sa-4]: https://creativecommons.org/licenses/by-sa/4.0/
 [it-prod]: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/
 [it-titoli]: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/elenco-dei-titoli-minerari/
+[ak-prod]: https://www.commerce.alaska.gov/web/aogcc/data.aspx
+[ak-gis]: https://dog.dnr.alaska.gov/Information/MapsAndGis
 
 ### Modifications Made by `ogprod`
 
@@ -161,9 +168,10 @@ Relative to the raw publisher files, `ogprod` has:
 
 All data is provided **"as is"** without warranty of accuracy or completeness. None of the
 upstream publishers (ANP, Sodir / Norwegian Offshore Directorate, SENER / CNIH, Pemex,
-NSTA, Secretaría de Energía de la Nación, TNO / NLOG, ANH, or MASE / UNMIG) endorse, sponsor, or are
-affiliated with `ogprod`. Per Sodir's open-data disclaimer, Norwegian positional data
-accuracy is approximately +/- 0-300 m and shall not be used for navigational purposes.
+NSTA, Secretaría de Energía de la Nación, TNO / NLOG, ANH, MASE / UNMIG, or AOGCC / ADNR)
+endorse, sponsor, or are affiliated with `ogprod`. Per Sodir's open-data disclaimer, Norwegian
+positional data accuracy is approximately +/- 0-300 m and shall not be used for navigational
+purposes.
 
 ## Usage
 
@@ -176,6 +184,7 @@ ogprod ingest argentina --year 2026
 ogprod ingest netherlands
 ogprod ingest colombia
 ogprod ingest italy
+ogprod ingest us-ak
 ```
 """
 

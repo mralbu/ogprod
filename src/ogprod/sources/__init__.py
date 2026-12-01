@@ -12,6 +12,7 @@ from ogprod.sources import mexico as mexico
 from ogprod.sources import netherlands as netherlands
 from ogprod.sources import norway as norway
 from ogprod.sources import uk as uk
+from ogprod.sources import us_ak as us_ak
 from ogprod.sources import us_gom as us_gom
 from ogprod.sources.base import (
     DownloadResult,
@@ -40,5 +41,6 @@ __all__ = [
     "norway",
     "register",
     "uk",
+    "us_ak",
     "us_gom",
 ]

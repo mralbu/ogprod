@@ -36,6 +36,7 @@ def test_sources_lists_all_connectors() -> None:
     assert "netherlands\tNetherlands\tNLOG (TNO)\twell\t" in out
     assert "norway\tNorway\tSodir\tfield\t" in out
     assert "uk\tUnited Kingdom\tNSTA\tfield\t" in out
+    assert "us-ak\tUS (AK)\tAOGCC / ADNR\twell\t" in out
 
 
 def test_ingest_local_file_coverage_and_sql(tmp_path: Path) -> None:

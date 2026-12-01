@@ -195,6 +195,17 @@ ANP's [**Fase de Desenvolvimento e Produção**](https://www.gov.br/anp/pt-br/ce
   - `geo/facilities`: BSEE Platform Structures (`PlatStrucRawData.zip` → `mv_platstruc_structures.txt`, ~7,091 structures with water depth ft → m, structure type, operator, install/removal dates).
   - `geo/wells`: BSEE Boreholes (`BoreholeRawData.zip` → `mv_boreholes_all.txt`, filtered to `REGION_CODE == "G"`, ~55.6k Gulf boreholes with 12-digit `API_WELL_NUMBER`, status, operator, and spud/TD dates).
 
+### 3.9 Priority 9 — USA Alaska (AOGCC Data Miner + ADNR GIS)
+
+- **Production & injection (`aogcccdnstorage.blob.core.windows.net/dataminerzip/`, 1919–present, State of Alaska public records):**
+  - Open Azure Blob Storage daily bulk ZIPs (`DataMinerAll.zip` ~32 MB for full history, or bundled `wellproductionpost2000.zip` + `wellinjection.zip` + `naturalgasliquid.zip` + `wells.zip` for `--recent` / post-2000 refreshes) — completely credential-free, no VPN, and bypasses DataDome on the HTML portal (`commerce.alaska.gov`).
+  - Well-level monthly volumes (`entity_type = "well"`, `web_wells = True`, `search_all_wells = False` per [ADR 0011](adr/0011-multi-country-scaling-and-overview.md) — ~12k wells / ~6.3k producing wells): crude oil (`OilProduced`, bbl → `bbl/d`), gross gas (`GasProduced`, Mcf → `e3m3/d`, including reinjected North Slope gas), produced water (`WaterProduced`, bbl → `bbl/d`), liquid/water injection (`LiquidVolume`, bbl → `bbl/d`), and gas injection (`GasVolume`, Mcf → `e3m3/d`). Multi-pool well-months are summed to `(Api, field_id, period)`, all-zero shut-in rows and pre-1919 sentinel dates (`1900-01-01`) are dropped, and production + injection are outer-merged into canonical wide rows.
+  - Facility-level NGL (`naturalgasliquid.xlsx`, 1968–present, bbl → `bbl/d`) is aggregated by `(field_id, period)` and emitted as `entity_type = "field"` rows with only `ngl_prod` populated so country/basin/field rollups include NGL with zero double counting.
+- **Geo (`EPSG:4326`, `geo/fields` + `geo/wells`):**
+  - `geo/fields`: ADNR Division of Oil & Gas `Unit_Boundary_Current_` (46 polygons) + `Participating_Area_Boundary_Current` (99 polygons; dissolves sub-unit PAs such as McArthur River, Birch Hill, and Whiskey Gulch), with `area_km2` computed in Alaska Albers (`EPSG:3338`), reconciled to AOGCC `FieldName` keys, plus `geometry = NULL` metadata rows from `wells.zip` for retired/non-unitized producing fields.
+  - `geo/wells`: AOGCC `wells.zip` (~12,080 boreholes with 14-digit API, NAD 83 `EPSG:4269` coordinates with Alaska-bounded NAD 27 `EPSG:4267` fallback, `Offshore` flag, operator, status, and spud/completion dates).
+  - `geo/facilities`: omitted because AOGCC `facilities.xlsx` lacks coordinates and well production rows do not link to `FacilityNumber`.
+
 ---
 
 ## 4. Web Viz Data Contract (Layer 2)

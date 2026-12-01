@@ -23,7 +23,7 @@ Last reviewed: November 2026.
 | **Built (v2)** | Argentina | `argentina` | Secretaría de Energía (*Cap. IV*) | Field rollup (default) + well opt-in | Monthly, 2006–present (+ Vaca Muerta) | O, G, W, WI, GI, CO₂ | F (yacimientos), W (omitted from web per ADR 0011) | `datos.gob.ar` CKAN + `datos.energia.gob.ar` downloads (CC BY 4.0); excluded from default CI due to download timeouts |
 | **Built (v2)** | USA — Federal Offshore | `us-gom` | BSEE / BOEM (*OGOR-A*) | Well | Monthly, 1996–present | O, G, W | F (block-dissolved), Fac, W | Direct HTTPS ZIPs + BOEM/BSEE SHP/ASCII (NAD 27); CI-friendly |
 | **Built (v2)** | Netherlands | `netherlands` | NLOG (TNO) | Well | Monthly, 2003–present | O, C, G, W, WI, GI | F, Fac, W | Datacenter REST API + OGC WFS (ED50/UTM31N); CI-friendly |
-| **Tier 1 (blocked in CI)** | USA — Alaska | `us-ak` | AOGCC (+ ADNR GIS) | Well | Monthly, all history (pre/post-2000) | O, NGL, G, W, Inj | F (ADNR Unit/PA), Fac, W | `DataMinerAll.zip` (~30 MB) gated by **DataDome** anti-bot on `alaska.gov` (local-only refresh); ADNR ArcGIS polygons are open |
+| **Built (v2)** | USA — Alaska | `us-ak` | AOGCC (+ ADNR GIS) | Well (+ field NGL) | Monthly, 1919–present | O, NGL, G, W, WI, GI | F (ADNR Unit/PA), W | Open Azure Blob Storage (`aogcccdnstorage.blob.core.windows.net/dataminerzip/`) + ADNR ArcGIS REST; no VPN/DataDome, CI-friendly |
 | **Built (v2)** | Colombia | `colombia` | ANH (`datos.gov.co`) + SGC BIP | Field | Monthly, 2014–present | O, G | F (RUTY WFS, reconciled) + basins, W (SGC BIP) | Socrata API (CC BY-SA 4.0) + ANH Geovisor WFS + SGC BIP ArcGIS REST; CI-friendly |
 | **Built (v2)** | Guyana | `guyana` | Ministry of Natural Resources (PMP) | Per-FPSO oil + block gas/water | Monthly (from daily), Dec 2019–present | O, G, W, WI, GI | F (7 Stabroek PPL Annex A ringfences), Fac (5 FPSOs w/ cap) | `petroleum.gov.gy` WP REST + live Google Sheets CSVs; CI-friendly |
 | **Tier 2** | Denmark | `denmark` | Danish Energy Agency (ENS) | Field | Monthly 2018+ (yearly 1972+) | O, G, W, WI, GI | F, Fac, W | Excel spreadsheets + SHP/WFS (ED50/UTM32N) |
@@ -166,26 +166,29 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 
 ---
 
-### 5. USA — Alaska (AOGCC)
+### 5. USA — Alaska (AOGCC + ADNR GIS) *(Built in v2)*
 
-- **Suggested slug:** `us-ak` (`US`)
-- **Why high priority:** By far the cleanest, richest, and easiest US state source — covers Prudhoe Bay, Kuparuk, Alpine, Willow, and Cook Inlet in a single **~30 MB daily bulk ZIP**.
-- **Production & injection:**
-  - Direct bulk table downloads on `commerce.alaska.gov/web/aogcc/data.aspx`, updated **daily**:
-    - `wellproductionpost2000.zip` & `wellproductionpre2000.zip` (full monthly well-level production history)
-    - `wellinjection.zip` (well-level injection!)
-    - `naturalgasliquid.zip` (NGL records!)
-    - `DataMinerAll.zip` (~30 MB bundle of all tables)
-  - Includes well, pool/field, operator, and facility linkage.
+- **Slug:** `us-ak` (`US`) — **implemented in `src/ogprod/sources/us_ak.py`** (see [data-architecture.md](data-architecture.md#39-priority-9--usa-alaska-aogcc-data-miner--adnr-gis)).
+- **Why high priority:** By far the cleanest, richest, and easiest US state source — covers Prudhoe Bay, Kuparuk River, Milne Point, Colville River (Alpine), Greater Mooses Tooth, Nikaitchuq, Oooguruk, Endicott, Northstar, Point Thomson, Pikka, and Cook Inlet in a single **~32 MB daily bulk ZIP**.
+- **Access & CI fit (verified live — no VPN required):**
+  - The HTML landing page `commerce.alaska.gov/web/aogcc/data.aspx` sits behind **DataDome** anti-bot WAF, which blocks automated HTTP clients (`403`).
+  - However, AOGCC hosts all daily bulk ZIPs openly on **Microsoft Azure Blob Storage** (`https://aogcccdnstorage.blob.core.windows.net/dataminerzip/`, linked from `aogweb.state.ak.us/DataMiner4/Forms/Home.aspx`) with `Access-Control-Allow-Origin: *`, no DataDome, no VPN, and no authentication — **100% CI-friendly**.
+  - ADNR Division of Oil & Gas ArcGIS FeatureServers (`services1.arcgis.com/7HDiw78fcUiM2BWn/...`) are likewise open with no DataDome or VPN.
+- **Production & injection (`.xlsx` workbooks inside the ZIPs, updated daily):**
+  - `DataMinerAll.zip` (~32 MB bundle of all tables) and individual ZIPs (`wellproductionpost2000.zip`, `wellproductionpre2000.zip`, `wellinjection.zip`, `naturalgasliquid.zip`, `wells.zip`, `facilities.zip`, `wellhistory.zip`).
+  - Monthly well-level production (**Dec 1919–present**, ~1.37M raw rows across ~6.3k producing wells, ~56 fields): oil (`bbl`), gross gas (`Mcf`, including reinjected North Slope gas), and produced water (`bbl`).
+  - Monthly well-level injection (`wellinjection.xlsx`, ~556k rows across ~2.1k wells): liquid/water injection (`bbl`) and gas injection (`Mcf`, including WAG miscible floods and North Slope gas reinjection). Multi-pool well-months are summed to `(Api, field_id, period)` and outer-merged with production so WAG/dual-service wells produce one wide row; `1900-01-01` sentinel dates and all-zero shut-in rows are dropped.
+  - Monthly facility-level NGL (`naturalgasliquid.xlsx`, **1968–present**, ~6.8k rows across 7 fields): aggregated by `(field_id, period)` and emitted as `entity_type = "field"` rows with only `ngl_prod` populated.
 - **Geospatial layers:**
-  - `geo/wells`: `wells.zip` + `wellhistory.zip` (14-digit API numbers, surface & bottomhole coordinates, status, dates).
-  - `geo/facilities`: `facilities.zip` (production/injection facilities).
-  - `geo/fields`: Pool statistics exist; check Alaska DNR Division of Oil & Gas GIS (`dog.dnr.alaska.gov`) for unit/field polygons.
-- **CRS quirk:** AOGCC explicitly states coordinates are in **NAD 27** (`EPSG:4267`) — reproject to `EPSG:4326`.
-- **Scale & CI:** ~30 MB total for all history + injection + facilities + wells; trivial for CI and HF mirror.
+  - `geo/fields`: ADNR `Unit_Boundary_Current_` (46 polygons) + `Participating_Area_Boundary_Current` (99 polygons; dissolves McArthur River, Birch Hill, and Whiskey Gulch PAs) with `area_km2` in Alaska Albers (`EPSG:3338`), reconciled to AOGCC `FieldName` keys, plus `geometry = NULL` metadata rows from `wells.zip` for retired/non-unitized producing fields.
+  - `geo/wells`: `wells.zip` (~12,080 wells, 99.95% join coverage against producing APIs). Includes **both** NAD 83 (`EPSG:4269`, ~98% coverage with zero outliers) and NAD 27 (`EPSG:4267`, used as Alaska-bounded fallback), plus `Offshore` flag (`1,576` offshore wells).
+  - `geo/facilities`: omitted because `facilities.xlsx` (118 rows) carries no coordinates and well production rows do not link to `FacilityNumber`.
+- **Scale & CI:** ~32 MB full / ~22.6 MB post-2000 bundle; ~12k wells (well below ADR 0011's 30k threshold → `web_wells = True`). Refreshed twice-monthly in GitHub Actions.
 - **Licence:** State of Alaska public records (public domain with standard disclaimer).
 - **Links:**
   - [AOGCC Public Data & Bulk Extracts](https://www.commerce.alaska.gov/web/aogcc/data.aspx)
+  - [AOGCC Azure Blob Bulk Extracts (`DataMinerAll.zip`)](https://aogcccdnstorage.blob.core.windows.net/dataminerzip/DataMinerAll.zip)
+  - [ADNR Division of Oil & Gas Maps & GIS](https://dog.dnr.alaska.gov/Information/MapsAndGis)
 
 ---
 

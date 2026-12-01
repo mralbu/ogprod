@@ -44,6 +44,7 @@ ogprod ingest argentina --year 2025 --year 2026 --origin publisher --data-dir ./
 ogprod ingest colombia --year 2025 --year 2026 --origin publisher --data-dir ./data
 ogprod ingest netherlands --year 2025 --year 2026 --origin publisher --data-dir ./data
 ogprod ingest us-gom --year 2025 --year 2026 --origin publisher --data-dir ./data
+ogprod ingest us-ak --origin publisher --data-dir ./data
 ogprod ingest guyana --origin publisher --data-dir ./data
 ogprod ingest italy --origin publisher --data-dir ./data
 ogprod coverage --data-dir ./data
