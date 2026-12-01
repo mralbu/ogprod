@@ -241,10 +241,11 @@ def write_geo(
         return written
     if "source" not in gdf.columns:
         raise schema.SchemaError(f"missing {kind.value} column: 'source'")
-    if gdf["source"].isna().any() or (gdf["source"].astype("string").str.strip() == "").any():
+    cleaned_source = gdf["source"].astype("string").str.strip()
+    if gdf["source"].isna().any() or (cleaned_source == "").any():
         raise schema.SchemaError(f"{kind.value}: 'source' must not be null or empty")
-    for src, group in gdf.groupby("source", sort=True, dropna=False):
-        path = _geo_path(base_root, kind, str(src).strip())
+    for src, group in gdf.groupby(cleaned_source, sort=True, dropna=False):
+        path = _geo_path(base_root, kind, str(src))
         sub = gpd.GeoDataFrame(group, geometry="geometry", crs=gdf.crs)
         geo.write_geoparquet(sub, path, kind, crs=crs)
         written.append(path)
@@ -331,6 +332,12 @@ def _normalize_filter_values(value: str | Iterable[str] | None) -> list[str] | N
     return [str(v) for v in value]
 
 
+def _empty_production_df() -> pd.DataFrame:
+    df = schema.empty_production().to_pandas()
+    df["period"] = df["period"].astype("datetime64[us]")
+    return df
+
+
 def load_production(
     *,
     source: str | Iterable[str] | None = None,
@@ -351,7 +358,7 @@ def load_production(
     source_vals = _normalize_filter_values(source)
     files = _production_files(resolve_root(root), source_vals, start_d, end_d)
     if not files:
-        return schema.empty_production().to_pandas()
+        return _empty_production_df()
 
     filters: dict[str, list[str] | None] = {
         "source": source_vals,
@@ -364,7 +371,7 @@ def load_production(
         "environment": _normalize_filter_values(environment),
     }
     if any(vals is not None and len(vals) == 0 for vals in filters.values()):
-        return schema.empty_production().to_pandas()
+        return _empty_production_df()
 
     with duckdb.connect() as con:
         rel = con.read_parquet([str(f) for f in files])
@@ -391,7 +398,10 @@ def _execute_filtered_production(
         expr = cond if expr is None else (expr & cond)
     if expr is not None:
         rel = rel.filter(expr)
-    return rel.order("source, entity_type, entity_id, field_id, facility_id, period").df()
+    df = rel.order("source, entity_type, entity_id, field_id, facility_id, period").df()
+    if df.empty:
+        df["period"] = df["period"].astype("datetime64[us]")
+    return df
 
 
 def _register_store_views(con: duckdb.DuckDBPyConnection, root: Path) -> None:
@@ -407,7 +417,7 @@ def _register_store_views(con: duckdb.DuckDBPyConnection, root: Path) -> None:
         if geo_files:
             con.register(kind.value, con.read_parquet([str(f) for f in geo_files]))
         else:
-            con.register(kind.value, pd.DataFrame(columns=list(schema.GEO_SPECS[kind].columns)))
+            con.register(kind.value, schema.empty_geo(kind).drop(columns=["geometry"]))
 
 
 def sql(query: str, root: str | Path | None = None) -> pd.DataFrame:

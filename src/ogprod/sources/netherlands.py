@@ -130,17 +130,6 @@ _HYDROCARBON_BOREHOLE_TYPES = frozenset(
 )
 
 
-def _normalize_environment_filter(environment: str | None) -> tuple[str, ...]:
-    if environment is None:
-        return ("onshore", "offshore")
-    norm = environment.strip().lower()
-    if norm not in _ENV_TO_LOC:
-        raise ValueError(
-            f"netherlands environment must be 'onshore' or 'offshore', got {environment!r}"
-        )
-    return (norm,)
-
-
 def _year_ranges(
     *,
     year: int | None,
@@ -221,10 +210,10 @@ def _wfs_url(layer: str, properties: str) -> str:
 
 def _load_bundle(raw: base.RawFile) -> dict[str, Any]:
     if isinstance(raw, (str, Path)):
-        text = Path(raw).read_text(encoding="utf-8")
+        text = Path(raw).read_text(encoding="utf-8-sig")
     else:
         data = raw.read()
-        text = data.decode("utf-8") if isinstance(data, bytes) else str(data)
+        text = data.decode("utf-8-sig") if isinstance(data, bytes) else str(data)
     parsed = json.loads(text)
     if not isinstance(parsed, dict) or "streams" not in parsed:
         raise ValueError("not an NLOG Netherlands production bundle; missing 'streams' key")
@@ -264,7 +253,7 @@ def _unpivot_stream(
                 num = float(val)
             except TypeError, ValueError:
                 continue
-            if np.isnan(num):
+            if not np.isfinite(num):
                 continue
             days = units.days_in_month(year_int, m_num)
             records.append(
@@ -529,7 +518,8 @@ class Netherlands(base.Source):
     ) -> list[base.RemoteFile]:
         """List NLOG well-level production query bundles by year range and environment."""
         _ = client
-        envs = _normalize_environment_filter(environment)
+        env = base.normalize_environment_filter(environment, self.name)
+        envs = ("onshore", "offshore") if env is None else (env,)
         current_year = datetime.now(tz=UTC).year
         ranges = _year_ranges(year=year, recent=recent, current_year=current_year)
         return [_remote_for_range(y0, y1, env) for y0, y1 in ranges for env in envs]

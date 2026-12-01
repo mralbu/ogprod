@@ -220,3 +220,22 @@ def test_norway_arcgis_200_error_raises_and_orders_by_objectid(tmp_path: Path) -
     with pytest.raises(ValueError, match="ArcGIS error"):
         norway._fetch_arcgis_geojson(client, 7100, "fldNpdidField", tmp_path / "fields.geojson")
     assert any("orderByFields=OBJECTID+ASC" in u for u in seen_urls)
+
+
+def test_norway_epoch_ms_guards_and_environment_filter() -> None:
+    import pandas as pd
+
+    series = pd.Series([float("inf"), float("nan"), 1e20, 596937600000.0])
+    iso = norway._epoch_ms_to_iso(series)
+    yrs = norway._epoch_ms_to_year(series)
+    assert pd.isna(iso.iloc[0])
+    assert pd.isna(iso.iloc[1])
+    assert pd.isna(iso.iloc[2])
+    assert iso.iloc[3] == "1988-12-01"
+    assert pd.isna(yrs.iloc[0])
+    assert pd.isna(yrs.iloc[1])
+    assert pd.isna(yrs.iloc[2])
+    assert int(yrs.iloc[3]) == 1988
+
+    with pytest.raises(ValueError, match="environment"):
+        norway.Norway().discover_production(environment="deepwater")

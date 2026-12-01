@@ -4,6 +4,7 @@ import { trackEvent } from "../lib/analytics";
 import { buildComparisonCsv, buildSeriesCsv, downloadCsv } from "../lib/csvExport";
 import { llmsTxtUrl } from "../lib/dataClient";
 import { type ScopedKnownGap, selectApplicableGaps } from "../lib/knownGaps";
+import { formatCountryName } from "../lib/sourceLabels";
 import { buildSourceComparisonTable } from "../lib/timeSeriesOption";
 import {
   computeSeriesValue,
@@ -218,14 +219,14 @@ export function DashboardPane({
     if (selection.kind === "basin") return selection.basin;
     if (activeSource === null) return "All Sources Overview";
     const s = meta.sources.find((item) => item.id === activeSource);
-    return s ? `${s.country} (${s.publisher})` : activeSource;
+    return s ? `${formatCountryName(s.id, meta.sources)} (${s.publisher})` : activeSource;
   }, [selection, selectedField, selectedFacility, activeSource, meta.sources]);
 
   const emptySeriesMessage = useMemo(() => {
     if (selection.kind === "well" && wellNoSeriesReason === "field_level_source") {
       const src = activeSourcesMeta[0];
       if (src) {
-        return `${src.country} (${src.publisher}) reports monthly production at field level. Select a field to view production history.`;
+        return `${formatCountryName(src.id, meta.sources)} (${src.publisher}) reports monthly production at field level. Select a field to view production history.`;
       }
       return "This source reports monthly production at field level rather than per well.";
     }
@@ -233,7 +234,7 @@ export function DashboardPane({
       return "No well-level monthly production records reported for this wellbore.";
     }
     return "No monthly production records available for this selection.";
-  }, [selection.kind, wellNoSeriesReason, activeSourcesMeta]);
+  }, [selection.kind, wellNoSeriesReason, activeSourcesMeta, meta.sources]);
 
   const exportSlug =
     title
@@ -297,6 +298,7 @@ export function DashboardPane({
                 <button
                   key={col}
                   type="button"
+                  aria-pressed={active}
                   title={`${spec.label} (${unitLabelFor(col, unitSystem)})`}
                   onClick={() => onToggleProduct(col)}
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
@@ -323,6 +325,7 @@ export function DashboardPane({
                 <button
                   key={col}
                   type="button"
+                  aria-pressed={active}
                   title={`${spec.label} (${unitLabelFor(col, unitSystem)})`}
                   onClick={() => onToggleProduct(col)}
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
@@ -454,21 +457,25 @@ function DashboardFooter({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {activeSourcesMeta.map((s) => (
             <span key={s.id} className="inline-flex flex-wrap items-center gap-1">
-              <a
-                href={s.docs_url || "#"}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-0.5 font-medium text-slate-600 hover:text-slate-900"
-              >
-                {s.publisher}
-                <ExternalLink className="h-2.5 w-2.5" />
-              </a>
+              {s.docs_url ? (
+                <a
+                  href={s.docs_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 font-medium text-slate-600 hover:text-slate-900"
+                >
+                  {s.publisher}
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              ) : (
+                <span className="font-medium text-slate-600">{s.publisher}</span>
+              )}
               <span className="text-slate-400">·</span>
               {s.licence_url ? (
                 <a
                   href={s.licence_url}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="underline decoration-slate-300 hover:text-slate-800"
                 >
                   {s.licence}
@@ -484,7 +491,7 @@ function DashboardFooter({
           <a
             href={`https://huggingface.co/datasets/${meta.mirror.repo}`}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="underline hover:text-slate-800"
           >
             {meta.mirror.repo}@{meta.mirror.revision}
@@ -493,7 +500,7 @@ function DashboardFooter({
           <a
             href={llmsTxtUrl()}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="underline hover:text-slate-800"
           >
             llms.txt
@@ -511,7 +518,7 @@ function DashboardFooter({
         <a
           href="https://github.com/mralbu/ogprod"
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="underline hover:text-slate-600"
         >
           ogprod

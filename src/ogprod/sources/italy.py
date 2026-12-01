@@ -33,7 +33,9 @@ import geopandas as gpd
 import httpx2
 import pandas as pd
 import pyarrow as pa
+from shapely import make_valid
 from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from ogprod import geo, schema, units
@@ -82,7 +84,7 @@ _ITALIAN_MONTHS: tuple[tuple[str, int], ...] = (
 )
 
 _PROD_LINK_RE = re.compile(
-    r"""href=["']([^"']*produzione-\d{4}\.csv)["']""",
+    r"""href=["']([^"']*produzione-(\d{4})\.csv)["']""",
     re.IGNORECASE,
 )
 _PLACEMARK_RE = re.compile(r"<Placemark\b[^>]*>(.*?)</Placemark>", re.DOTALL | re.IGNORECASE)
@@ -177,9 +179,9 @@ def _discover_prod_csv_url(html: str, page_url: str = _DOCS_URL) -> str:
     matches = _PROD_LINK_RE.findall(html)
     if not matches:
         return _FALLBACK_PROD_CSV_URL
-    # Pick the highest year if multiple links ever appear on the page.
-    best = sorted(set(matches))[-1]
-    return urljoin(page_url, best)
+    # Pick the highest captured 4-digit year if multiple links appear on the page.
+    best_href, _ = max(matches, key=lambda item: (int(item[1]), item[0]))
+    return urljoin(page_url, best_href)
 
 
 def _monthly_mass_or_gas_rate(
@@ -240,6 +242,21 @@ def _iter_monthly_records(
     return buckets
 
 
+def _backfill_entry_metadata(
+    entry: dict[str, Any],
+    *,
+    region: str | None,
+    env: str | None,
+    operator: str | None,
+) -> None:
+    if entry["region"] is None and region:
+        entry["region"] = region
+    if entry["environment"] is None and env:
+        entry["environment"] = env
+    if entry["operator"] is None and operator:
+        entry["operator"] = operator
+
+
 def _accumulate_row_months(
     *,
     buckets: dict[tuple[str, date], dict[str, Any]],
@@ -278,6 +295,13 @@ def _accumulate_row_months(
                 "gas_prod": None,
             }
             buckets[key] = entry
+        else:
+            _backfill_entry_metadata(
+                entry,
+                region=region or None,
+                env=env,
+                operator=operator or None,
+            )
         prev = entry[rate_col]
         entry[rate_col] = rate if prev is None else float(prev) + rate
 
@@ -362,6 +386,24 @@ def _decode_kml_text(raw: bytes) -> str:
     return "".join(out)
 
 
+def _clean_polygonal(geom: BaseGeometry) -> Polygon | MultiPolygon | None:
+    repaired = make_valid(geom) if not geom.is_valid else geom
+    extracted = geo.extract_polygonal(repaired)
+    if isinstance(extracted, (Polygon, MultiPolygon)):
+        return extracted
+    return None
+
+
+def _merge_kml_geoms(geoms: list[Polygon | MultiPolygon]) -> Polygon | MultiPolygon | None:
+    cleaned = [c for g in geoms if (c := _clean_polygonal(g)) is not None]
+    if not cleaned:
+        return None
+    if len(cleaned) == 1:
+        return cleaned[0]
+    merged = unary_union(cleaned)
+    return _clean_polygonal(merged)
+
+
 def _parse_kml_polygons(path: Path) -> dict[str, tuple[str, Polygon | MultiPolygon]]:
     """Extract and dissolve concession polygons by normalized name from an UNMIG KML.
 
@@ -395,8 +437,8 @@ def _parse_kml_polygons(path: Path) -> dict[str, tuple[str, Polygon | MultiPolyg
 
     out: dict[str, tuple[str, Polygon | MultiPolygon]] = {}
     for key, (raw_name, geoms) in grouped.items():
-        merged = geoms[0] if len(geoms) == 1 else unary_union(geoms)
-        if isinstance(merged, (Polygon, MultiPolygon)):
+        merged = _merge_kml_geoms(geoms)
+        if merged is not None:
             out[key] = (raw_name, merged)
     return out
 
@@ -501,7 +543,11 @@ def _read_latin1_csv(path: Path) -> tuple[list[dict[str, str]], dict[str, str]]:
 def _valid_point(lon: float | None, lat: float | None) -> Point | None:
     if lon is None or lat is None:
         return None
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        return None
     if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+        return None
+    if lon == 0.0 and lat == 0.0:
         return None
     return Point(lon, lat)
 
@@ -666,10 +712,7 @@ class Italy(base.Source):
         recent: bool = False,
     ) -> list[base.RemoteFile]:
         del year, recent
-        if environment is not None and environment not in {"onshore", "offshore"}:
-            raise ValueError(
-                f"italy environment must be 'onshore' or 'offshore', got {environment!r}"
-            )
+        base.normalize_environment_filter(environment, self.name)
         with base.open_client(client) as http:
             resp = base.get_with_retry(http, _DOCS_URL)
             csv_url = _discover_prod_csv_url(resp.text, _DOCS_URL)

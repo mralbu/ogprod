@@ -363,7 +363,7 @@ def test_netherlands_end_to_end_mock_ingest_audit_and_web_export(tmp_path: Path)
     assert summary.production_rows == 3
     assert summary.geo_counts == {"fields": 2, "facilities": 1, "wells": 3}
 
-    report = audit.audit_store(data_dir, source="netherlands", stale_months=100)
+    report = audit.audit_store(data_dir, source="netherlands", reference_date=date(2024, 3, 1))
     assert report.ok
 
     export_web.export_web(data_dir=data_dir, out_dir=out_dir, skip_tiles=True)
@@ -437,3 +437,31 @@ def test_property_year_ranges_partition_history(current_year: int) -> None:
     assert covered == list(range(netherlands.FIRST_YEAR, current_year + 1))
     # Last two years are always individual yearly bundles for incremental --recent refreshes.
     assert ranges[-2:] == [(current_year - 1, current_year - 1), (current_year, current_year)]
+
+
+def test_netherlands_utf8_bom_and_non_finite_values(tmp_path: Path) -> None:
+    bundle = {
+        "source": "netherlands",
+        "year_start": 2024,
+        "year_end": 2024,
+        "environment": "onshore",
+        "streams": {
+            "gas_prod": [
+                {
+                    "operatorNm": "NAM",
+                    "wellNm": "GRO-01",
+                    "fieldNm": "Groningen",
+                    "year": "2024",
+                    "jan": "inf",
+                    "feb": "-Infinity",
+                    "mar": 310.0,
+                }
+            ]
+        },
+    }
+    bom_path = tmp_path / "bom_nl.json"
+    bom_path.write_bytes(b"\xef\xbb\xbf" + json.dumps(bundle).encode("utf-8"))
+    df = netherlands.Netherlands().parse_production(bom_path).to_pandas()
+    assert len(df) == 1
+    assert df.loc[0, "period"] == date(2024, 3, 1)
+    assert df.loc[0, "gas_prod"] == pytest.approx(10.0, rel=1e-5)

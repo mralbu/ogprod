@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -153,9 +154,10 @@ def _parse_one_ym_date(value: Any) -> Any:
     yr = int(match.group(1))
     mo = int(match.group(2)) if match.group(2) else 1
     dy = int(match.group(3)) if match.group(3) else 1
-    if not (1 <= mo <= 12 and 1 <= dy <= 31):
+    try:
+        return date(yr, mo, dy).isoformat()
+    except ValueError:
         return pd.NA
-    return f"{yr:04d}-{mo:02d}-{dy:02d}"
 
 
 def _parse_ym_date(series: pd.Series) -> pd.Series:
@@ -163,22 +165,30 @@ def _parse_ym_date(series: pd.Series) -> pd.Series:
     return series.map(_parse_one_ym_date).astype("string")
 
 
+def _epoch_ms_to_datetime(value: Any) -> datetime | None:
+    if pd.isna(value):
+        return None
+    val = float(value)
+    if not math.isfinite(val):
+        return None
+    try:
+        return datetime.fromtimestamp(val / 1000.0, tz=UTC)
+    except OverflowError, OSError, ValueError:
+        return None
+
+
 def _epoch_ms_to_iso(series: pd.Series) -> pd.Series:
     """Convert ArcGIS epoch-millisecond timestamps (including pre-1970 negatives) to ISO dates."""
     num = pd.to_numeric(series, errors="coerce")
     return num.map(
-        lambda v: (
-            datetime.fromtimestamp(float(v) / 1000.0, tz=UTC).strftime("%Y-%m-%d")
-            if pd.notna(v)
-            else pd.NA
-        )
+        lambda v: dt.strftime("%Y-%m-%d") if (dt := _epoch_ms_to_datetime(v)) is not None else pd.NA
     ).astype("string")
 
 
 def _epoch_ms_to_year(series: pd.Series) -> pd.Series:
     num = pd.to_numeric(series, errors="coerce")
     return num.map(
-        lambda v: datetime.fromtimestamp(float(v) / 1000.0, tz=UTC).year if pd.notna(v) else pd.NA
+        lambda v: dt.year if (dt := _epoch_ms_to_datetime(v)) is not None else pd.NA
     ).astype("Int32")
 
 
@@ -249,9 +259,10 @@ def _discover_pprs_years(http: httpx2.Client, where: str) -> list[int]:
         return_geometry=False,
         order_by="PERIODYR ASC",
     )
-    payload = base.get_with_retry(http, f"{url}&returnDistinctValues=true").json()
-    if "error" in payload:
-        raise ValueError(f"NSTA PPRS year discovery failed: {payload['error']}")
+    payload = base.raise_on_arcgis_error(
+        base.get_with_retry(http, f"{url}&returnDistinctValues=true").json(),
+        "NSTA PPRS year discovery",
+    )
     years: list[int] = []
     for feat in payload.get("features", []):
         raw_yr = feat.get("attributes", {}).get("PERIODYR")
@@ -543,15 +554,6 @@ def _parse_wells_geojsons(paths: list[Path]) -> gpd.GeoDataFrame:
     return geo.prepare_geo(out, schema.GeoKind.WELLS)
 
 
-def _normalize_environment_filter(environment: str | None) -> str | None:
-    if environment is None:
-        return None
-    norm = environment.strip().lower()
-    if norm not in _ENVIRONMENTS:
-        raise ValueError(f"uk environment must be 'offshore' or 'onshore', got {environment!r}")
-    return norm
-
-
 def _pprs_remote_for_year(year: int, env_norm: str | None) -> base.RemoteFile:
     clauses = [f"PERIODYR='{year}'"]
     suffix = ""
@@ -600,7 +602,7 @@ class UK(base.Source):
         recent: bool = False,
     ) -> list[base.RemoteFile]:
         """Return one paginated ArcGIS query spec per reporting year."""
-        env_norm = _normalize_environment_filter(environment)
+        env_norm = base.normalize_environment_filter(environment, self.name)
         if year is not None:
             return [_pprs_remote_for_year(year, env_norm)]
         if recent:

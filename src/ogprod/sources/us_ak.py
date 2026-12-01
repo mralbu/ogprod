@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -896,7 +898,9 @@ def _parse_fields(paths: list[Path]) -> gpd.GeoDataFrame:
 
 def _bundle_post2000_zips(client: httpx2.Client, dest: Path) -> base.DownloadResult:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(f"{dest.name}.part")
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    os.close(fd)
+    part = Path(tmp_name)
     try:
         with zipfile.ZipFile(part, "w", compression=zipfile.ZIP_DEFLATED) as out_zf:
             for member_zip in _POST2000_MEMBER_ZIPS:
@@ -947,10 +951,7 @@ class UsAk(base.Source):
         recent: bool = False,
     ) -> list[base.RemoteFile]:
         del client
-        if environment is not None and environment.lower() not in {"onshore", "offshore"}:
-            raise ValueError(
-                f"us-ak environment must be 'onshore' or 'offshore', got {environment!r}"
-            )
+        base.normalize_environment_filter(environment, self.name)
         current_year = datetime.now(tz=UTC).year
         if recent or (year is not None and year >= _POST2000_START_YEAR):
             return [

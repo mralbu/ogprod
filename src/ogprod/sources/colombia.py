@@ -339,7 +339,12 @@ def _aggregate_stream(df: pd.DataFrame, *, value_col: str, out_col: str) -> pd.D
 
     y_int = year.loc[sub.index].astype(int)
     m_int = month.loc[sub.index].astype(int)
-    sub["period"] = pd.to_datetime(pd.DataFrame({"year": y_int, "month": m_int, "day": 1}))
+    sub["period"] = pd.to_datetime(
+        pd.DataFrame({"year": y_int, "month": m_int, "day": 1}), errors="coerce"
+    )
+    sub = sub.loc[sub["period"].notna()]
+    if sub.empty:
+        return empty
     sub[out_col] = _parse_numeric_series(sub[value_col])
     sub["operator"] = sub["operadora"].map(_clean_text) if "operadora" in sub.columns else None
     sub["region"] = (
@@ -1081,10 +1086,7 @@ class Colombia(base.Source):
     ) -> list[base.RemoteFile]:
         """Return year-chunked Socrata production bundle specs from 2014 to present."""
         del client
-        if environment is not None and environment.strip().lower() not in {"onshore", "offshore"}:
-            raise ValueError(
-                f"colombia environment must be 'onshore' or 'offshore', got {environment!r}"
-            )
+        base.normalize_environment_filter(environment, self.name)
         current_year = datetime.now(UTC).year
         ranges = _year_ranges(year=year, recent=recent, current_year=current_year)
         return [_remote_for_range(y0, y1) for y0, y1 in ranges]

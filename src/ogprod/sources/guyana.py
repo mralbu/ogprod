@@ -538,28 +538,33 @@ def _monthly_calendar_rate(
     return grouped[["period", "rate"]]
 
 
-def _parse_fpso_oil_rows(oil_csv: str) -> list[dict[str, Any]]:
-    """Build per-FPSO monthly oil production records from chart 882 CSV."""
-    df = _parse_daily_csv(oil_csv)
-    if df.empty:
-        return []
-    value_cols = [
+def _fpso_value_columns(df: pd.DataFrame) -> list[str]:
+    return [
         c
         for c in df.columns
         if not c.startswith("_")
         and not c.startswith("Unnamed:")
         and c.strip().lower() not in _METADATA_COLS
     ]
-    rows: list[dict[str, Any]] = []
-    for col in value_cols:
+
+
+def _parse_fpso_oil_rows(oil_csv: str) -> list[dict[str, Any]]:
+    """Build per-FPSO monthly oil production records from chart 882 CSV."""
+    df = _parse_daily_csv(oil_csv)
+    if df.empty:
+        return []
+    aggregated: dict[tuple[str, str, pd.Timestamp], dict[str, Any]] = {}
+    for col in _fpso_value_columns(df):
         mapping = _resolve_fpso_mapping(col)
         monthly = _monthly_calendar_rate(df, col, _KBBL_TO_BBL)
         for period_val, rate_val in zip(monthly["period"], monthly["rate"], strict=True):
             rate_f = float(rate_val)
             if rate_f <= 0.0:
                 continue
-            rows.append(
-                {
+            key = (mapping.facility_id, mapping.field_id, period_val)
+            existing = aggregated.get(key)
+            if existing is None:
+                aggregated[key] = {
                     "entity_id": mapping.facility_id,
                     "entity_name": mapping.facility_name,
                     "field_id": mapping.field_id,
@@ -573,8 +578,9 @@ def _parse_fpso_oil_rows(oil_csv: str) -> list[dict[str, Any]]:
                     "water_inj": None,
                     "gas_inj": None,
                 }
-            )
-    return rows
+            else:
+                existing["oil_prod"] = float(existing["oil_prod"]) + rate_f
+    return list(aggregated.values())
 
 
 def _find_column(columns: list[str], *substrings: str) -> str | None:
@@ -656,9 +662,9 @@ def _parse_block_gas_water_rows(
 
 def _read_raw_text(raw: base.RawFile) -> str:
     if isinstance(raw, (str, Path)):
-        return Path(raw).read_text(encoding="utf-8")
+        return Path(raw).read_text(encoding="utf-8-sig")
     data = raw.read()
-    return data.decode("utf-8") if isinstance(data, bytes) else str(data)
+    return data.decode("utf-8-sig") if isinstance(data, bytes) else str(data)
 
 
 def parse_production(raw: base.RawFile) -> pa.Table:
@@ -804,14 +810,9 @@ class Guyana(base.Source):
     ) -> list[base.RemoteFile]:
         """Return the single Guyana MNR production bundle spec (2019-present)."""
         del client, recent
-        if environment is not None:
-            env = environment.strip().lower()
-            if env not in {"offshore", "onshore"}:
-                raise ValueError(
-                    f"guyana environment must be 'offshore' or 'onshore', got {environment!r}"
-                )
-            if env == "onshore":
-                return []
+        env = base.normalize_environment_filter(environment, self.name)
+        if env == "onshore":
+            return []
         if year is not None and year < _FIRST_YEAR:
             return []
         return [

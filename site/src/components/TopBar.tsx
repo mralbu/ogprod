@@ -66,17 +66,20 @@ export function TopBar({
   const [activeIndex, setActiveIndex] = useState(-1);
   const [index, setIndex] = useState<IndexedSearchEntry[] | null>(null);
   const [loadingIndex, setLoadingIndex] = useState(false);
+  const [indexError, setIndexError] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
 
   const ensureIndex = () => {
     if (index !== null || loadingIndex) return;
     setLoadingIndex(true);
+    setIndexError(false);
     void loadSearchIndex()
       .then((entries) => {
         setIndex(indexSearchEntries(entries));
       })
       .catch(() => {
-        // Leave index null so next focus retries cleanly after transient errors.
+        // Leave index null so next focus or Retry button retries cleanly after transient errors.
+        setIndexError(true);
       })
       .finally(() => {
         setLoadingIndex(false);
@@ -205,6 +208,7 @@ export function TopBar({
             <button
               id="source-btn-all"
               type="button"
+              aria-pressed={activeSource === null}
               onClick={() => onSelectSource(null)}
               className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 activeSource === null
@@ -223,6 +227,7 @@ export function TopBar({
                   id={`source-btn-${src.id}`}
                   key={src.id}
                   type="button"
+                  aria-pressed={activeSource === src.id}
                   onClick={() => onSelectSource(src.id)}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     activeSource === src.id
@@ -250,6 +255,7 @@ export function TopBar({
             id="global-search-input"
             type="text"
             role="combobox"
+            aria-label="Search fields, FPSOs, and wells"
             aria-expanded={open}
             aria-controls={SEARCH_LISTBOX_ID}
             aria-autocomplete="list"
@@ -292,6 +298,17 @@ export function TopBar({
             >
               {loadingIndex ? (
                 <div className="px-3 py-2.5 text-xs text-slate-500">Loading search index…</div>
+              ) : indexError ? (
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs text-red-700">
+                  <span>Unable to load search index.</span>
+                  <button
+                    type="button"
+                    onClick={() => ensureIndex()}
+                    className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-red-100"
+                  >
+                    Retry
+                  </button>
+                </div>
               ) : results.length === 0 ? (
                 <div className="px-3 py-2.5 text-xs text-slate-500">No matching entities.</div>
               ) : (

@@ -88,6 +88,12 @@ function onDocumentClick(e: MouseEvent): void {
   if (name) trackEvent(name);
 }
 
+function disableAnalytics(): void {
+  enabled = false;
+  pending = [];
+  document.removeEventListener("click", onDocumentClick, { capture: true });
+}
+
 /**
  * Load GoatCounter when `endpoint` (the `/count` URL) is set; a no-op otherwise, so local
  * dev, tests and forks never report to the production dashboard.
@@ -102,15 +108,18 @@ export function initAnalytics(endpoint: string | undefined): void {
   // The SPA reports clean virtual paths itself instead of the raw `?entity=…` URL.
   script.dataset.goatcounterSettings = JSON.stringify({ no_onload: true });
   script.addEventListener("load", () => {
+    if (!window.goatcounter?.count) {
+      // Ad-blocker 200 OK stub or inert script: disable analytics and drop queued hits.
+      disableAnalytics();
+      return;
+    }
     const queued = pending;
     pending = [];
     queued.forEach(send);
   });
   script.addEventListener("error", () => {
     // Blocked by an ad-blocker or offline: stop queuing hits for the rest of the session.
-    enabled = false;
-    pending = [];
-    document.removeEventListener("click", onDocumentClick, { capture: true });
+    disableAnalytics();
   });
   document.head.appendChild(script);
   document.addEventListener("click", onDocumentClick, { capture: true });

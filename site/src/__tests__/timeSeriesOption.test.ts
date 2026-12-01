@@ -290,4 +290,25 @@ describe("buildSourceComparisonTable & buildSourceComparisonOption", () => {
     expect(wcutTable.series.map((s) => s.id)).toEqual(["s4", "s2", "s3"]);
     expect(wcutTable.series.some((s) => s.id === "__other__")).toBe(false);
   });
+
+  it("renders a vertical markLine for single-month gaps and preserves oil capacity markLine", () => {
+    const singleMonthGap: KnownGap = {
+      column: "oil_prod",
+      start: "2025-02-01",
+      end: "2025-02-01",
+      description: "single month gap",
+    };
+    const option = buildTimeSeriesOption({
+      rows: SAMPLE_ROWS,
+      activeProducts: ["oil_prod"],
+      unitSystem: "oilfield_e3m3",
+      oilCapacityBpd: 7_000_000,
+      knownGaps: [singleMonthGap],
+    });
+    const series = option.series as echarts.LineSeriesOption[];
+    expect(series[0].markArea).toBeUndefined();
+    expect(series[0].markLine?.data).toHaveLength(2);
+    expect(series[0].markLine?.data?.[0]).toMatchObject({ yAxis: 7_000_000 });
+    expect(series[0].markLine?.data?.[1]).toMatchObject({ xAxis: "2025-02", name: "Reporting gap" });
+  });
 });

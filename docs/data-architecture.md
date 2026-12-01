@@ -11,9 +11,9 @@ Priority order of built-in sources:
 6. **Netherlands — NLOG (TNO)** (2003–present well-level onshore + Dutch North Sea oil, condensate, gas, water production and water/gas injection; field polygons, mining facilities, and hydrocarbon wells via OGC WFS)
 7. **Colombia — ANH / `datos.gov.co` + SGC BIP** (2014–present field-level oil & gas; reconciled RUTY field polygons + sedimentary basins, SGC BIP wellbores)
 8. **USA — Federal Offshore Gulf of Mexico (BSEE / BOEM *OGOR-A*)** (1996–present well-level oil, gas, water; BOEM block-dissolved field polygons, BSEE structures, Gulf boreholes)
-9. **Guyana — Ministry of Natural Resources (PMP)** (2019–present per-FPSO oil + Stabroek block gas/water/injection; 7 Stabroek PPL Annex A field ringfences and 5 active FPSOs with capacities)
-10. **Italy — MASE / UNMIG** (2004–present concession-level oil, condensate, LPG, gas with mass-to-barrel conversion per ADR 0013; concession polygons, platforms & onshore plants, productive wells)
-11. **USA — Alaska (AOGCC / ADNR)** (1919–present well-level oil, gross gas, water + water/gas injection and field-level NGL; ADNR Unit/Participating Area polygons, AOGCC wells)
+9. **USA — Alaska (AOGCC / ADNR)** (1919–present well-level oil, gross gas, water + water/gas injection and field-level NGL; ADNR Unit/Participating Area polygons, AOGCC wells)
+10. **Guyana — Ministry of Natural Resources (PMP)** (2019–present per-FPSO oil + Stabroek block gas/water/injection; 7 Stabroek PPL Annex A field ringfences and 5 active FPSOs with capacities)
+11. **Italy — MASE / UNMIG** (2004–present concession-level oil, condensate, LPG, gas with mass-to-barrel conversion per ADR 0013; concession polygons, platforms & onshore plants, productive wells)
 
 For the broader global survey of candidate countries, regulators, spatial layers, and expansion trade-offs, see [data-sources.md](data-sources.md).
 
@@ -217,7 +217,7 @@ ANP's [**Fase de Desenvolvimento e Produção**](https://www.gov.br/anp/pt-br/ce
 ### 3.10 Priority 10 — Guyana (Ministry of Natural Resources — *PMP*)
 
 - **Production & injection (`petroleum.gov.gy`, Dec 2019–present, public open data):**
-  - Resolves live Google Sheets CSVs referenced by the Ministry of Natural Resources Petroleum Management Programme WordPress charts (`882`, `2062`, `2063`, `2064`), aggregating daily per-FPSO oil (`Liza Destiny`, `Liza Unity`, `Prosperity`, `ONE GUYANA`, `Jaguar`) plus Stabroek block gas, produced water, water injection, and gas injection into monthly calendar-day rates.
+  - Resolves live Google Sheets CSVs referenced by the Ministry of Natural Resources Petroleum Management Programme WordPress charts (`882`, `2062`, `2063`, `2064`), aggregating daily per-FPSO oil (`Liza Destiny`, `Liza Unity`, `Prosperity`, `ONE GUYANA`, `Errea Wittu`) plus Stabroek block gas, produced water, water injection, and gas injection into monthly calendar-day rates.
 - **Geo (`EPSG:4326`, `web_wells = False`):**
   - `geo/fields`: 7 Stabroek Petroleum Production Licence (PPL) Annex A development ring-fence polygons (`Liza`, `Payara`, `Yellowtail`, `Uaru`, `Whiptail`, `Hammerhead`, `Longtail`).
   - `geo/facilities`: 5 active/development FPSO hubs with nameplate oil capacities.

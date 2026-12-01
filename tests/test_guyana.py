@@ -207,7 +207,7 @@ def test_end_to_end_ingest_audit_and_export_web(tmp_path: Path) -> None:
     assert summary.production_rows == 10
     assert summary.geo_counts == {"fields": 7, "facilities": 5}
 
-    report = audit.audit_store(root=data_root, source="guyana", stale_months=100)
+    report = audit.audit_store(root=data_root, source="guyana", reference_date=date(2026, 11, 1))
     assert report.findings == ()
 
     web_out = tmp_path / "web"
@@ -218,3 +218,18 @@ def test_end_to_end_ingest_audit_and_export_web(tmp_path: Path) -> None:
     fac_ids = {item["id"] for item in search if item["t"] == "facility"}
     assert "LIZA" in field_ids
     assert "LIZA_DESTINY" in fac_ids
+
+
+def test_guyana_utf8_bom_and_duplicate_fpso_columns(tmp_path: Path) -> None:
+    csv_text = "Date,Liza Destiny (kbbl),Liza Phase 1 (kbbl)\n2025-01-01,62.0,31.0\n"
+    bom_path = tmp_path / "bom_guyana.csv"
+    bom_path.write_bytes(b"\xef\xbb\xbf" + csv_text.encode("utf-8"))
+    table = guyana.parse_production(bom_path)
+    df = table.to_pandas()
+    assert len(df) == 1
+    assert df.loc[0, "facility_id"] == "LIZA_DESTINY"
+    assert df.loc[0, "oil_prod"] == pytest.approx(3000.0, rel=1e-4)
+
+    bundle_bytes = b"\xef\xbb\xbf" + json.dumps({"oil_fpso_csv": csv_text}).encode("utf-8")
+    bundle_table = guyana.parse_production(io.BytesIO(bundle_bytes))
+    assert bundle_table.num_rows == 1

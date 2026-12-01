@@ -102,3 +102,33 @@ def test_ingest_and_export_web_help_options() -> None:
         "--site-url",
     ):
         assert flag in export_help
+
+
+def test_cli_validation_and_domain_errors_emit_clean_click_errors(tmp_path: Path) -> None:
+    runner = CliRunner()
+
+    neg_stale = runner.invoke(
+        cli, ["audit", "--stale-months", "-1", "--data-dir", str(tmp_path)], prog_name=APP_NAME
+    )
+    assert neg_stale.exit_code == 2
+
+    unknown_src = runner.invoke(
+        cli, ["ingest", "unknown_source", "--data-dir", str(tmp_path)], prog_name=APP_NAME
+    )
+    assert unknown_src.exit_code == 1
+    assert unknown_src.exception is not None
+    assert "Error:" in unknown_src.output
+
+    bad_sql = runner.invoke(
+        cli,
+        ["sql", "SELECT * FROM nonexistent_table", "--data-dir", str(tmp_path)],
+        prog_name=APP_NAME,
+    )
+    assert bad_sql.exit_code == 1
+    assert "Error:" in bad_sql.output
+
+    bad_audit = runner.invoke(
+        cli, ["audit", "--source", "../bad", "--data-dir", str(tmp_path)], prog_name=APP_NAME
+    )
+    assert bad_audit.exit_code == 1
+    assert "Error:" in bad_audit.output

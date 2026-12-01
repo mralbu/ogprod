@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
 import { outboundEventName, selectionToPath } from "../lib/analytics";
 import type { EntitySelection } from "../types/data";
 
@@ -60,5 +61,28 @@ describe("outboundEventName", () => {
     expect(outboundEventName("https://huggingface.co.evil.io/x", SITE)).toBe(
       "outbound/source-docs",
     );
+  });
+});
+
+describe("initAnalytics ad-blocker stub handling", () => {
+  it("disables analytics and drops pending hits when load fires without window.goatcounter.count", async () => {
+    vi.resetModules();
+    document.head.innerHTML = "";
+    delete window.goatcounter;
+
+    const mod = await import("../lib/analytics");
+    mod.trackPageview("/brazil");
+    mod.initAnalytics("https://example.goatcounter.com/count");
+    mod.trackEvent("export/csv");
+
+    const script = document.head.querySelector("script");
+    expect(script).not.toBeNull();
+    script!.dispatchEvent(new Event("load"));
+
+    // Even if window.goatcounter is later defined, analytics stays disabled for this session.
+    const countSpy = vi.fn();
+    window.goatcounter = { count: countSpy };
+    mod.trackPageview("/norway");
+    expect(countSpy).not.toHaveBeenCalled();
   });
 });

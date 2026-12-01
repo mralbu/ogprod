@@ -26,6 +26,30 @@ one row for a key, for different reasons.
   all production and injection columns (preserving `NULL` when all inputs are `NULL`).
   ANP allocates each well's monthly production and injection proportionally across these
   contract slices, so summing conserves 100% of physical volume.
+- **Argentina** (`_aggregate_rows`): default field grain sums all well rows sharing
+  `(field_id, period)` (unassigned fields map to `UNASSIGNED`); opt-in well grain
+  (`granularity="well"`) sums duplicate `(entity_id, field_id, period)` rows across all
+  rate columns and retains the first non-null metadata (`field_name`, `basin`, `region`,
+  `environment`, `operator`).
+- **Colombia** (`_aggregate_stream` + `_merge_oil_and_gas`): Socrata oil and gas tables
+  publish one row per municipality, so a field spanning multiple municipalities (or
+  `MunicipiosNN`) produces duplicate `(field_id, period)` keys. Each stream sorts
+  descending by volume so `field_name`, `operator`, and `region` come from the primary
+  producing municipality, sums rates per `(field_id, period)`, and then outer-merges oil
+  and gas on `(field_id, period)`.
+- **USA — Gulf of Mexico (`us-gom`)** (`_parse_ogora_production`): BSEE OGOR-A reports
+  per completion/interval; rows are summed to `(API_WELL_NUMBER, field_id, period)`
+  (preserving negative prior-period completion adjustments during summation) before
+  dropping net-zero rows.
+- **USA — Alaska (`us-ak`)** (`_coalesce_merged_frames` + `_parse_ngl_frame`): AOGCC
+  well production and injection tables report per pool/completion and are summed
+  separately to `(Api, field_id, period)`, then outer-merged into one wide row per well,
+  field, and month. Facility NGL rows are summed by `(field_id, period)` and emitted as
+  `entity_type = "field"` rows with only `ngl_prod` populated.
+- **Guyana** (`_parse_daily_csv` + `_parse_fpso_oil_rows`): daily chart CSVs keep the
+  last row when duplicate dates appear, and monthly oil aggregation sums rates across
+  `(entity_id, field_id, facility_id, period)` whenever multiple CSV columns map to the
+  same `facility_id`.
 
 ## Consequences
 

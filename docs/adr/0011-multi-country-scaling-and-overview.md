@@ -29,10 +29,11 @@ mirror) and Layer 2 (the static Web Explorer hosted on GitHub Pages) very differ
 ## Decision
 
 1. **Tiered well granularity by well count and offshore character:**
-   - **Offshore / low-well-count sources (< ~30k producing wells)** — e.g. `brazil`, `us-gom`,
-     `us-ak`, `canada-nl`, plus compact offshore field-level regimes (`norway`, `uk`,
-     `netherlands`, `denmark`) — keep well-level production where published by the regulator
-     and retain well layers in the mirror and Web Explorer.
+   - **Offshore / low-well-count sources (< ~30k producing wells)** — e.g. `brazil`,
+     `netherlands`, `us-gom`, `us-ak`, `canada-nl`, plus compact field/concession-level
+     regimes (`norway`, `uk`, `colombia`, `guyana`, `italy`, `denmark`) — keep well-level
+     production where published by the regulator and retain well layers in the mirror and
+     Web Explorer.
    - **High-well-count onshore sources (> ~30k wells)** — e.g. `mexico`, `argentina`, US
      onshore states, Western Canada — default to **field-level** production in the public
      Hugging Face mirror and Web Explorer (ingesting a publisher field rollup where available,
@@ -70,14 +71,16 @@ mirror) and Layer 2 (the static Web Explorer hosted on GitHub Pages) very differ
      `field`, `facility`, `well`) retain the existing multi-product chart.
    - Overview KPI cards must not read from a ragged summed final month.
 
-4. **Deferred scaling triggers (apply when crossed, not prematurely):**
-   - **~6–10 sources:** replace the flat `TopBar` source pill strip with a scalable source
-     switcher (supporting sub-national slugs like `us-gom`, `us-ak`, `canada-nl`) and compute
-     default map overview bounds dynamically from `meta.sources` bounding boxes instead of a
-     hardcoded Atlantic center.
-   - **Larger mirrors / >8 CI sources:** parallelize `update-data.yml` per source, cache
-     Hugging Face sync in `deploy-site.yml`, shard well search by source if needed, and move
-     per-source licence/gap metadata onto the `Source` base class.
+4. **Scaling triggers (implemented vs. still deferred):**
+   - **~6–10 sources (implemented):** `TopBar` switches from flat pill buttons to a
+     dropdown switcher above `SOURCE_PILL_MAX = 6` (with sub-national formatting such as
+     `US (GoM)` and `US (AK)`), the map overview computes initial bounds dynamically from
+     `meta.sources` bounding boxes, `Source` carries per-source `licence`, `licence_url`,
+     `methodology_note`, and `known_gaps`, and the `"All Sources"` comparison chart caps at
+     8 lines with an `"Other"` rollup.
+   - **Larger mirrors / >8 CI sources (still deferred):** parallelize `update-data.yml`
+     per source, cache Hugging Face sync in `deploy-site.yml`, and shard `search/index.json`
+     by source if search payload size demands it.
 
 ## Consequences
 

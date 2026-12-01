@@ -345,9 +345,8 @@ def test_end_to_end_ingest_audit_and_export_web(tmp_path: Path) -> None:
     assert summary.production_rows == 2
     assert summary.geo_counts == {"fields": 3, "facilities": 3, "wells": 2}
 
-    report = audit.audit_store(root=data_root, source="us-gom")
-    errors = [f for f in report.findings if f.severity == "error"]
-    assert errors == []
+    report = audit.audit_store(root=data_root, source="us-gom", reference_date=date(2024, 3, 1))
+    assert report.findings == ()
 
     exported = export_web.export_web(data_dir=data_root, out_dir=web_out, skip_tiles=True)
     assert exported.sources == ("us-gom",)

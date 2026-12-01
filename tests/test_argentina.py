@@ -6,6 +6,7 @@ import io
 import json
 import math
 import zipfile
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -356,7 +357,7 @@ def test_argentina_end_to_end_mock_ingest_audit_and_web_export(tmp_path: Path) -
     assert wells.loc["130589", "lift_method"] == "Surgencia Natural"
     assert wells.loc["200100", "environment"] == "offshore"
 
-    report = audit.audit_store(data_dir, source="argentina", stale_months=100)
+    report = audit.audit_store(data_dir, source="argentina", reference_date=date(2024, 4, 1))
     assert report.ok, report.format_text()
     assert not report.warnings, report.format_text()
 

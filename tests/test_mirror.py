@@ -10,7 +10,6 @@ from typing import Any
 import geopandas as gpd
 import httpx2
 import pandas as pd
-import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import shapely
@@ -243,7 +242,6 @@ def test_parquet_writer_uses_128k_row_group_size(tmp_path: Path) -> None:
     assert meta.num_row_groups == 2
     assert meta.row_group(0).num_rows == 128_000
     assert meta.row_group(1).num_rows == 2_000
-    assert pa.table({"a": [1]}).num_rows == 1
 
 
 def test_sanity_gate_catches_zero_hydrocarbon_months_and_env_lag_without_baseline(

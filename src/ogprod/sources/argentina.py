@@ -722,10 +722,7 @@ class Argentina(base.Source):
         recent: bool = False,
     ) -> list[base.RemoteFile]:
         """Discover per-year Capítulo IV production CSVs from the national CKAN catalog."""
-        if environment is not None and environment.strip().lower() not in {"onshore", "offshore"}:
-            raise ValueError(
-                f"argentina environment must be 'onshore' or 'offshore', got {environment!r}"
-            )
+        base.normalize_environment_filter(environment, self.name)
         with base.open_client(client) as http:
             resources = _ckan_resources(http, _PROD_DATASET_ID)
         by_year = _select_yearly_resources(resources)

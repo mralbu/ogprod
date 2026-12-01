@@ -805,3 +805,17 @@ def test_colombia_sgc_html_fallback_and_basins_pagination(tmp_path: Path) -> Non
     basins_file = next(d.path for d in downloads if d.path.name == "colombia_basins.geojson")
     basins_data = json.loads(basins_file.read_text(encoding="utf-8"))
     assert [f["properties"]["NOMBRE"] for f in basins_data["features"]] == ["LLANOS", "GUAJIRA"]
+
+
+def test_colombia_coerces_out_of_range_years() -> None:
+    df = pd.DataFrame(
+        {
+            "campo": ["CASTILLA", "CASTILLA"],
+            "vigencia": ["999999", "2024"],
+            "mes": ["1", "2"],
+            "produccion_bls": ["100", "290"],
+        }
+    )
+    agg = colombia._aggregate_stream(df, value_col="produccion_bls", out_col="oil_bbl")
+    assert len(agg) == 1
+    assert agg.loc[0, "period"] == pd.Timestamp("2024-02-01")

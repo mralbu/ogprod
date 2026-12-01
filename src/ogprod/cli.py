@@ -2,20 +2,33 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 import click
+import duckdb
 from click.shell_completion import get_completion_class
 
 from ogprod import sources
+from ogprod.mirror import MirrorError
 from ogprod.store import Store
 
 APP_NAME = "ogprod"
 COMPLETE_VAR = f"_{APP_NAME.replace('-', '_').upper()}_COMPLETE"
 SHELLS = ["bash", "zsh", "fish"]
 SKILLS_DIR = Path.home() / ".claude" / "skills"
+
+
+@contextmanager
+def _handle_cli_errors() -> Generator[None]:
+    try:
+        yield
+    except (KeyError, ValueError, MirrorError, duckdb.Error) as err:
+        msg = str(err.args[0]) if isinstance(err, KeyError) and err.args else str(err)
+        raise click.ClickException(msg) from err
 
 
 def skill_text() -> str:
@@ -121,18 +134,19 @@ def ingest(
         options["recent"] = True
 
     origin_val = "publisher" if origin.lower() == "publisher" else "mirror"
-    summary = store.ingest(
-        source,
-        year=list(years) if years else None,
-        origin=origin_val,
-        mirror=mirror,
-        revision=revision,
-        refresh=refresh,
-        geo_layers=not no_geo,
-        keep_raw=keep_raw,
-        files=list(local_files) if local_files else None,
-        **options,
-    )
+    with _handle_cli_errors():
+        summary = store.ingest(
+            source,
+            year=list(years) if years else None,
+            origin=origin_val,
+            mirror=mirror,
+            revision=revision,
+            refresh=refresh,
+            geo_layers=not no_geo,
+            keep_raw=keep_raw,
+            files=list(local_files) if local_files else None,
+            **options,
+        )
     geo_desc = ", ".join(f"{k}={v:,}" for k, v in summary.geo_counts.items()) or "unchanged"
     click.echo(
         f"{summary.source}: {summary.production_rows:,} rows "
@@ -150,7 +164,8 @@ def ingest(
 )
 def coverage(data_dir: Path | None) -> None:
     """Print production and geospatial coverage per source."""
-    frame = Store(data_dir).coverage()
+    with _handle_cli_errors():
+        frame = Store(data_dir).coverage()
     if frame.empty:
         click.echo("Store is empty.")
         return
@@ -165,7 +180,7 @@ def coverage(data_dir: Path | None) -> None:
 )
 @click.option(
     "--stale-months",
-    type=int,
+    type=click.IntRange(min=0),
     default=6,
     show_default=True,
     help="Warn when a source's latest period is older than this many months.",
@@ -197,7 +212,8 @@ def audit(
     """Audit stored Parquet and GeoParquet tables for data-quality issues."""
     import json
 
-    report = Store(data_dir).audit(source=source, stale_months=stale_months)
+    with _handle_cli_errors():
+        report = Store(data_dir).audit(source=source, stale_months=stale_months)
     if as_json:
         click.echo(json.dumps(report.to_dict(), indent=2))
     else:
@@ -216,7 +232,8 @@ def audit(
 )
 def run_sql(query: str, data_dir: Path | None) -> None:
     """Run a DuckDB SQL QUERY over production, fields, facilities, and wells."""
-    frame = Store(data_dir).sql(query)
+    with _handle_cli_errors():
+        frame = Store(data_dir).sql(query)
     if frame.empty:
         click.echo("(0 rows)")
         return
@@ -275,15 +292,16 @@ def export_web_cmd(
     """Export Layer-2 web visualization artifacts (meta, rollups, search, llms.txt, PMTiles)."""
     from ogprod.export_web import export_web
 
-    summary = export_web(
-        data_dir=data_dir,
-        out_dir=out_dir,
-        sync_mirror=sync_mirror,
-        mirror_repo=mirror,
-        revision=revision,
-        skip_tiles=skip_tiles,
-        site_url=site_url,
-    )
+    with _handle_cli_errors():
+        summary = export_web(
+            data_dir=data_dir,
+            out_dir=out_dir,
+            sync_mirror=sync_mirror,
+            mirror_repo=mirror,
+            revision=revision,
+            skip_tiles=skip_tiles,
+            site_url=site_url,
+        )
     src_list = ", ".join(summary.sources) or "(none)"
     tiles_status = "yes" if summary.has_tiles else "no"
     click.echo(

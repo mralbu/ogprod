@@ -739,7 +739,8 @@ class UsGom(base.Source):
         environment: str | None = None,
         recent: bool = False,
     ) -> list[base.RemoteFile]:
-        if environment is not None and environment.lower() == "onshore":
+        env = base.normalize_environment_filter(environment, self.name)
+        if env == "onshore":
             return []
         current_year = datetime.now(tz=UTC).year
         with base.open_client(client) as http:

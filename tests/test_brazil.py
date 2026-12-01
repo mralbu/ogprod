@@ -812,3 +812,57 @@ def test_parse_br_number_handles_brazilian_and_iso_decimals(
     assert parsed.iloc[3] == pytest.approx(1900.0)
     assert parsed.iloc[4] == pytest.approx(milli / 1000.0)
     assert parsed.iloc[5] == pytest.approx(-milli / 1000.0)
+
+
+def test_brazil_rejects_null_island_and_out_of_bounds_coords_and_retries_wells_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lpo_csv = tmp_path / "bad_lpo.csv"
+    lpo_csv.write_text(
+        "NOME DA INSTALAÇÃO,CAMPOS,BACIA,OPERADOR,LATITUDE,LONGITUDE\n"
+        "PLAT-ZERO,BÚZIOS,Santos,PETROBRAS,0,0\n"
+        "PLAT-OOB,BÚZIOS,Santos,PETROBRAS,-95.0,-42.0\n"
+        "PLAT-OK,BÚZIOS,Santos,PETROBRAS,-24:36:00,-42:30:00\n",
+        encoding="utf-8-sig",
+    )
+    facs = brazil.Brazil().parse_geo(schema.GeoKind.FACILITIES, [lpo_csv]).set_index("facility_id")
+    assert facs.loc["PLAT-ZERO"].geometry is None
+    assert facs.loc["PLAT-OOB"].geometry is None
+    assert facs.loc["PLAT-OK"].geometry is not None
+
+    wells_csv = tmp_path / "bad_wells.csv"
+    wells_csv.write_text(
+        "NOME_POCO_ANP,CAMPO,BACIA,ESTADO,AMBIENTE,LATITUDE_DA_BASE,LONGITUDE_DA_BASE\n"
+        "W-ZERO,BÚZIOS,Santos,Rio de Janeiro,Mar,0,0\n"
+        "W-OOB,BÚZIOS,Santos,Rio de Janeiro,Mar,-24:00:00,-185:00:00\n"
+        "W-OK,BÚZIOS,Santos,Rio de Janeiro,Mar,-24:36:00,-42:30:00\n",
+        encoding="utf-8-sig",
+    )
+    wells = brazil.Brazil().parse_geo(schema.GeoKind.WELLS, [wells_csv]).set_index("well_id")
+    assert wells.loc["W-ZERO"].geometry is None
+    assert wells.loc["W-OOB"].geometry is None
+    assert wells.loc["W-OK"].geometry is not None
+
+    # Invalid environment fails before HTTP calls; _discover_wells_url retries 503.
+    with pytest.raises(ValueError, match="environment"):
+        brazil.Brazil().discover_production(environment="deepwater")
+
+    monkeypatch.setattr(brazil.base.time, "sleep", lambda _: None)
+    calls = {"n": 0}
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx2.Response(503, request=req)
+        return httpx2.Response(
+            200,
+            text='<a href="https://www.gov.br/anp/pt-br/centrais-de-conteudo/dados-abertos/arquivos/'
+            "arquivos-fase-de-desenvolvimento-e-producao/"
+            'informacoes-sobre-pocos/situacao-pocos-new.csv">wells</a>',
+            request=req,
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as client:
+        url = brazil._discover_wells_url(client)
+    assert calls["n"] == 2
+    assert url.endswith("situacao-pocos-new.csv")

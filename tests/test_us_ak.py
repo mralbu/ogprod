@@ -797,7 +797,7 @@ def test_end_to_end_ingest_audit_and_export_web(tmp_path: Path) -> None:
     assert summary.geo_counts["fields"] == 6
     assert summary.geo_counts["wells"] == 5
 
-    report = audit.audit_store(root=data_root, source="us-ak", stale_months=100)
+    report = audit.audit_store(root=data_root, source="us-ak", reference_date=date(2024, 4, 1))
     assert report.errors == ()
     assert report.warnings == ()
 
@@ -881,3 +881,21 @@ def test_us_ak_ngl_environment_exact_wells_member_and_arcgis_pagination(tmp_path
     assert seen_offsets == ["0", "1"]
     units_merged = json.loads(downloads[0].path.read_text(encoding="utf-8"))
     assert len(units_merged["features"]) == len(unit_pages)
+
+
+def test_us_ak_post2000_bundle_cleanup_and_env_filter(tmp_path: Path) -> None:
+    conn = sources.get("us-ak")
+    assert len(conn.discover_production(environment="  OFFSHORE  ")) == 1
+    with pytest.raises(ValueError, match="environment"):
+        conn.discover_production(environment="deepwater")
+
+    def fail_handler(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500, request=req)
+
+    dest = tmp_path / "post2000.zip"
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(fail_handler)) as client,
+        pytest.raises(httpx2.HTTPStatusError),
+    ):
+        us_ak._bundle_post2000_zips(client, dest)
+    assert list(tmp_path.iterdir()) == []

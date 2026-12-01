@@ -347,12 +347,24 @@ def _parse_year_span(url: str) -> tuple[int | None, int | None]:
     return None, None
 
 
-def _env_matches(env_code: str, environment: str | None) -> bool:
-    if environment is None:
+def _env_matches(env_code: str, env_norm: str | None) -> bool:
+    if env_norm is None:
         return True
-    wanted = _ENV_MAP.get(environment.strip().lower(), environment.strip().lower())
     actual = "offshore" if env_code.lower() == "pm" else "onshore"
-    return wanted == actual
+    return env_norm == actual
+
+
+def _valid_point(lon: float | None, lat: float | None) -> shapely.Point | None:
+    if lon is None or lat is None or pd.isna(lon) or pd.isna(lat):
+        return None
+    x, y = float(lon), float(lat)
+    if not (np.isfinite(x) and np.isfinite(y)):
+        return None
+    if not (-180.0 <= x <= 180.0 and -90.0 <= y <= 90.0):
+        return None
+    if x == 0.0 and y == 0.0:
+        return None
+    return shapely.Point(x, y)
 
 
 def _read_raw_bytes(raw: base.RawFile) -> bytes:
@@ -773,10 +785,7 @@ def _parse_facilities_csv(path: Path) -> gpd.GeoDataFrame:
         if "longitude" in cols
         else pd.Series([None] * len(df))
     )
-    geoms = [
-        shapely.Point(float(x), float(y)) if pd.notna(x) and pd.notna(y) else None
-        for x, y in zip(lon, lat, strict=True)
-    ]
+    geoms = [_valid_point(x, y) for x, y in zip(lon, lat, strict=True)]
 
     gas_cap_col = next(
         (c for k, c in cols.items() if k.startswith("capacidade de producao de gas")), None
@@ -1049,10 +1058,7 @@ def _parse_wells_csv(path: Path) -> gpd.GeoDataFrame:
 
     lat = df[lat_col].map(parse_dms_coord)
     lon = df[lon_col].map(parse_dms_coord)
-    geoms = [
-        shapely.Point(float(x), float(y)) if pd.notna(x) and pd.notna(y) else None
-        for x, y in zip(lon, lat, strict=True)
-    ]
+    geoms = [_valid_point(x, y) for x, y in zip(lon, lat, strict=True)]
 
     _, field_id, field_name = _clean_field_columns(
         df[cols["campo"]] if "campo" in cols else None,
@@ -1126,6 +1132,7 @@ class Brazil(base.Source):
         recent: bool = False,
     ) -> list[base.RemoteFile]:
         """Discover onshore and offshore production CSVs from ANP's portal page."""
+        env_norm = base.normalize_environment_filter(environment, self.name, aliases=_ENV_MAP)
         with base.open_client(client) as http:
             html = base.get_with_retry(http, _PORTAL_URL).text
 
@@ -1135,7 +1142,7 @@ class Brazil(base.Source):
         for match in _PROD_LINK_RE.finditer(html):
             url = match.group("url")
             env_code = match.group("env").lower()
-            if url in seen or not _env_matches(env_code, environment):
+            if url in seen or not _env_matches(env_code, env_norm):
                 continue
             seen.add(url)
             y_min, y_max = _parse_year_span(url)
@@ -1275,8 +1282,7 @@ class Brazil(base.Source):
 def _discover_wells_url(http: httpx2.Client) -> str:
     """Discover the current ANP wells CSV URL from the portal, falling back to the default."""
     try:
-        resp = http.get(_PORTAL_URL)
-        resp.raise_for_status()
+        resp = base.get_with_retry(http, _PORTAL_URL)
     except httpx2.HTTPError:
         return _WELLS_STATUS_URL
     match = _WELLS_LINK_RE.search(resp.text)

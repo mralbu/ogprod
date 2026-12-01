@@ -501,7 +501,7 @@ def _register_healthy_views(
         if geo_files:
             con.register(kind.value, con.read_parquet([str(f) for f in geo_files]))
         else:
-            con.register(kind.value, pd.DataFrame(columns=list(schema.GEO_SPECS[kind].columns)))
+            con.register(kind.value, schema.empty_geo(kind).drop(columns=["geometry"]))
 
 
 def audit_store(

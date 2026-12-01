@@ -30,6 +30,26 @@ USER_AGENT = "ogprod/0.1 (+https://github.com/mralbu/ogprod)"
 
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _DEFAULT_ARCGIS_MAX_PAGES = 500
+VALID_ENVIRONMENTS: frozenset[str] = frozenset({"onshore", "offshore"})
+
+
+def normalize_environment_filter(
+    environment: str | None,
+    source_name: str,
+    *,
+    aliases: Mapping[str, str] | None = None,
+) -> str | None:
+    """Normalize and validate a ``discover_production(environment=...)`` filter."""
+    if environment is None:
+        return None
+    norm = environment.strip().lower()
+    if aliases is not None:
+        norm = aliases.get(norm, norm)
+    if norm not in VALID_ENVIRONMENTS:
+        raise ValueError(
+            f"{source_name} environment must be 'onshore' or 'offshore', got {environment!r}"
+        )
+    return norm
 
 
 @dataclass(frozen=True)
@@ -247,7 +267,9 @@ def _verify_content_length(headers: httpx2.Headers, actual_bytes: int, url: str)
 
 def _stream_once(client: httpx2.Client, url: str, dest: Path) -> DownloadResult:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(f"{dest.name}.part")
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".part")
+    os.close(fd)
+    part = Path(tmp_name)
     digest = hashlib.sha256()
     size = 0
     try:

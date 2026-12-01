@@ -247,3 +247,100 @@ def test_load_production_accepts_datetime_bounds(tmp_path: Path) -> None:
         root=tmp_path,
     )
     assert len(df) == 1
+
+
+def test_should_skip_remote_adr0006_property() -> None:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    from ogprod.store import _should_skip_remote
+
+    @given(
+        current_year=st.integers(min_value=2000, max_value=2050),
+        year_max=st.one_of(st.none(), st.integers(min_value=1950, max_value=2060)),
+        recorded=st.booleans(),
+        refresh=st.booleans(),
+    )
+    def check(current_year: int, year_max: int | None, recorded: bool, refresh: bool) -> None:
+        remote = base.RemoteFile(url="https://example.test/f.csv", key="f.csv", year_max=year_max)
+        rec = {"f.csv": {"sha256": "abc"}} if recorded else {}
+        expected = (
+            (not refresh) and recorded and (year_max is not None) and (year_max < current_year - 1)
+        )
+        assert (
+            _should_skip_remote(remote, rec, refresh=refresh, current_year=current_year) is expected
+        )
+
+    check()
+
+
+def test_resolve_root_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from ogprod.store import resolve_root
+
+    monkeypatch.setenv("OGPROD_DATA", str(tmp_path / "env_ogprod"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg_home"))
+    assert resolve_root(tmp_path / "explicit") == tmp_path / "explicit"
+    assert resolve_root() == tmp_path / "env_ogprod"
+
+    monkeypatch.delenv("OGPROD_DATA", raising=False)
+    assert resolve_root() == tmp_path / "xdg_home" / "ogprod"
+
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    assert resolve_root() == Path.home() / ".local" / "share" / "ogprod"
+
+
+def test_keep_raw_persists_publisher_downloads(tmp_path: Path) -> None:
+    import httpx2
+
+    csv_body = (
+        b"prfInformationCarrier,prfYear,prfMonth,prfPrdOilNetMillSm3,prfNpdidInformationCarrier\n"
+        b"TROLL,2026,1,1.0,46437\n"
+    )
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, content=csv_body, request=req)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    Store(tmp_path).ingest(
+        "norway", origin="publisher", geo_layers=False, keep_raw=True, client=client
+    )
+    raw_file = tmp_path / "raw" / "norway" / "production" / "field_production_monthly.csv"
+    assert raw_file.exists()
+    assert raw_file.read_bytes() == csv_body
+
+
+def test_empty_load_production_period_dtype_write_geo_strip_and_typed_views(tmp_path: Path) -> None:
+    empty_missing = load_production(root=tmp_path)
+    assert empty_missing["period"].dtype == "datetime64[us]"
+
+    write_production(
+        _make_table([("W1", date(2026, 1, 1), 100.0, 1.0)]),
+        root=tmp_path,
+    )
+    empty_filter_list = load_production(field_id=[], root=tmp_path)
+    assert empty_filter_list["period"].dtype == "datetime64[us]"
+    empty_date_miss = load_production(start="2099-01", end="2099-12", root=tmp_path)
+    assert empty_date_miss["period"].dtype == "datetime64[us]"
+
+    fac = gpd.GeoDataFrame(
+        {
+            "source": [" brazil ", "brazil"],
+            "facility_id": ["F1", "F2"],
+            "facility_name": ["Fac 1", "Fac 2"],
+        },
+        geometry=[shapely.Point(-42.5, -24.5), shapely.Point(-42.6, -24.6)],
+        crs="EPSG:4326",
+    )
+    written = write_geo(fac, schema.GeoKind.FACILITIES, root=tmp_path)
+    assert len(written) == 1
+    assert written[0].name == "brazil.parquet"
+    assert set(
+        load_geo(schema.GeoKind.FACILITIES, source="brazil", root=tmp_path)["facility_id"]
+    ) == {
+        "F1",
+        "F2",
+    }
+
+    # Typed empty geo views allow DuckDB string/numeric predicates on missing geo layers.
+    res = Store(tmp_path).sql("SELECT field_id, area_km2 FROM fields WHERE area_km2 > 0")
+    assert res.empty

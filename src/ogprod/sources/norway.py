@@ -13,8 +13,10 @@ ArcGIS DataService (requesting only needed columns via ``outFields``):
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import geopandas as gpd
 import httpx2
@@ -62,22 +64,30 @@ def _clean_int_id(series: pd.Series) -> pd.Series:
     return num.map(lambda v: str(int(v)) if pd.notna(v) else pd.NA).astype("string")
 
 
+def _epoch_ms_to_datetime(value: Any) -> datetime | None:
+    if pd.isna(value):
+        return None
+    val = float(value)
+    if not math.isfinite(val):
+        return None
+    try:
+        return datetime.fromtimestamp(val / 1000.0, tz=UTC)
+    except OverflowError, OSError, ValueError:
+        return None
+
+
 def _epoch_ms_to_iso(series: pd.Series) -> pd.Series:
     """Convert ArcGIS epoch-millisecond timestamps to ISO ``YYYY-MM-DD`` strings."""
     num = pd.to_numeric(series, errors="coerce")
     return num.map(
-        lambda v: (
-            datetime.fromtimestamp(float(v) / 1000.0, tz=UTC).strftime("%Y-%m-%d")
-            if pd.notna(v)
-            else pd.NA
-        )
+        lambda v: dt.strftime("%Y-%m-%d") if (dt := _epoch_ms_to_datetime(v)) is not None else pd.NA
     ).astype("string")
 
 
 def _epoch_ms_to_year(series: pd.Series) -> pd.Series:
     num = pd.to_numeric(series, errors="coerce")
     return num.map(
-        lambda v: datetime.fromtimestamp(float(v) / 1000.0, tz=UTC).year if pd.notna(v) else pd.NA
+        lambda v: dt.year if (dt := _epoch_ms_to_datetime(v)) is not None else pd.NA
     ).astype("Int32")
 
 
@@ -265,7 +275,8 @@ class Norway(base.Source):
         recent: bool = False,
     ) -> list[base.RemoteFile]:
         """Return the single FactPages ``field_production_monthly`` CSV."""
-        if environment is not None and environment.strip().lower() == "onshore":
+        env = base.normalize_environment_filter(environment, self.name)
+        if env == "onshore":
             raise ValueError(
                 "norway (Sodir) covers Norwegian offshore fields only (no onshore data)"
             )

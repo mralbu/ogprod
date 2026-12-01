@@ -12,6 +12,8 @@ const {
   mockQueryRenderedFeatures,
   mockSetDOMContent,
   mockPopupRemove,
+  mockChartSetOption,
+  mockChartDispose,
 } = vi.hoisted(() => ({
   mockLoadInitialBundle: vi.fn(),
   mockLoadSearchIndex: vi.fn(),
@@ -22,6 +24,8 @@ const {
   mockQueryRenderedFeatures: vi.fn(),
   mockSetDOMContent: vi.fn(),
   mockPopupRemove: vi.fn(),
+  mockChartSetOption: vi.fn(),
+  mockChartDispose: vi.fn(),
 }));
 
 vi.mock("../lib/dataClient", async () => {
@@ -122,9 +126,9 @@ vi.mock("pmtiles", () => ({
 vi.mock("../lib/echarts", () => ({
   echarts: {
     init: () => ({
-      setOption: vi.fn(),
+      setOption: mockChartSetOption,
       resize: vi.fn(),
-      dispose: vi.fn(),
+      dispose: mockChartDispose,
       on: vi.fn(),
       off: vi.fn(),
       getDataURL: () => "data:image/png;base64,abc",
@@ -137,9 +141,12 @@ vi.mock("../lib/echarts", () => ({
 
 import { App } from "../App";
 import { DashboardHeader } from "../components/DashboardHeader";
+import { DashboardPane } from "../components/DashboardPane";
+import { KpiStrip } from "../components/KpiStrip";
 import { MapPane } from "../components/MapPane";
 import { OverviewLeaderboards } from "../components/OverviewLeaderboards";
 import { TopBar } from "../components/TopBar";
+import { UtilizationChart } from "../components/UtilizationChart";
 import type { SearchEntry, SiteMeta, SourceMeta } from "../types/data";
 
 function makeSource(overrides: Partial<SourceMeta> & { id: string }): SourceMeta {
@@ -266,6 +273,7 @@ describe("TopBar", () => {
 
     const input = screen.getByPlaceholderText("Search fields, FPSOs, wells…");
     expect(input.getAttribute("role")).toBe("combobox");
+    expect(input.getAttribute("aria-label")).toBe("Search fields, FPSOs, and wells");
     fireEvent.focus(input);
 
     await waitFor(() => {
@@ -285,6 +293,47 @@ describe("TopBar", () => {
 
     expect(onSelectSearchEntry).toHaveBeenCalledWith(entries[1]);
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("sets aria-pressed on source switcher pills and surfaces retryable search errors", async () => {
+    const twoSources = SEVEN_SOURCES.slice(0, 2);
+    mockLoadSearchIndex
+      .mockRejectedValueOnce(new Error("network timeout"))
+      .mockResolvedValueOnce([
+        { t: "field", s: "brazil", id: "BUZIOS", n: "Búzios", lo: 500_000 },
+      ]);
+
+    render(
+      <TopBar
+        sources={twoSources}
+        activeSource="brazil"
+        onSelectSource={vi.fn()}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: /Brazil/ }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("button", { name: /Norway/ }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+
+    const input = screen.getByRole("combobox", { name: "Search fields, FPSOs, and wells" });
+    fireEvent.focus(input);
+
+    await waitFor(() => {
+      expect(screen.getByText("Unable to load search index.")).toBeTruthy();
+    });
+    expect(screen.queryByText("No matching entities.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.getByText("Búzios")).toBeTruthy();
+    });
   });
 });
 
@@ -374,9 +423,16 @@ describe("OverviewLeaderboards", () => {
       expect.objectContaining({ kind: "field", source: "brazil", id: "BUZIOS" }),
     );
 
+    const fieldsTab = screen.getByRole("tab", { name: "Top Fields" });
     const basinsTab = screen.getByRole("tab", { name: "Basins & Areas" });
+    expect(fieldsTab.id).toBe("overview-tab-fields");
+    expect(fieldsTab.getAttribute("aria-controls")).toBe("overview-tabpanel-fields");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe("overview-tab-fields");
+
     fireEvent.click(basinsTab);
     expect(basinsTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tabpanel").id).toBe("overview-tabpanel-basins");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe("overview-tab-basins");
     const basinRow = screen.getByText("Santos").closest("tr");
     fireEvent.keyDown(basinRow!, { key: " " });
     expect(onSelectEntity).toHaveBeenCalledWith({
@@ -384,6 +440,37 @@ describe("OverviewLeaderboards", () => {
       source: "brazil",
       basin: "Santos",
     });
+  });
+
+  it("renders empty states across tabs and sorts gas-only basins cleanly with null oil", () => {
+    render(
+      <OverviewLeaderboards
+        sources={SEVEN_SOURCES}
+        activeSource="italy"
+        unitSystem="oilfield_e3m3"
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        basinMonthly={{
+          italy: {
+            "Gas Basin A": [{ p: "2026-01-01", gas_prod: 100 }],
+            "Gas Basin B": [{ p: "2026-01-01", gas_prod: 500 }],
+          },
+        }}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("No fields available for this selection.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "FPSOs & Platforms" }));
+    expect(screen.getByText("No facilities available for this selection.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Basins & Areas" }));
+    const bodyRows = Array.from(document.querySelectorAll("tbody tr"));
+    expect(bodyRows).toHaveLength(2);
+    expect(bodyRows[0].textContent).toContain("Gas Basin B");
+    expect(bodyRows[0].textContent).toContain("—");
+    expect(bodyRows[1].textContent).toContain("Gas Basin A");
   });
 });
 
@@ -496,5 +583,229 @@ describe("App integration", () => {
     });
     expect((screen.getByRole("button", { name: "PNG" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "CSV" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("DashboardPane, KpiStrip, and UtilizationChart", () => {
+  it("shows ADR 0013 methodology_note only on single-source views and formats footer/ARIA", () => {
+    const italySource: SourceMeta = {
+      ...makeSource({
+        id: "italy",
+        country: "Italy",
+        country_code: "IT",
+        publisher: "MASE / UNMIG",
+      }),
+      docs_url: "",
+      methodology_note: "Liquids converted from UNMIG mass (kg) using 7.33 bbl/t crude.",
+    };
+    const gomSource: SourceMeta = {
+      ...makeSource({
+        id: "us-gom",
+        country: "United States",
+        country_code: "US",
+        publisher: "BSEE",
+      }),
+      methodology_note: "GoM note",
+    };
+    const meta: SiteMeta = { ...TEST_META, sources: [italySource, gomSource] };
+
+    const { rerender } = render(
+      <DashboardPane
+        meta={meta}
+        activeSource={null}
+        selection={{ kind: "overview" }}
+        series={[]}
+        countryMonthly={{
+          italy: [{ p: "2026-01-01", oil_prod: 1000, gas_prod: 200 }],
+          "us-gom": [{ p: "2026-01-01", oil_prod: 5000, gas_prod: 300 }],
+        }}
+        loadingSeries={false}
+        seriesError={null}
+        wellPartitionsQueried={null}
+        wellNoSeriesReason={null}
+        activeProducts={["oil_prod"]}
+        onToggleProduct={vi.fn()}
+        unitSystem="oilfield_e3m3"
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        basinMonthly={{}}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+
+    // Never show methodology_note on All Sources overview.
+    expect(screen.queryByText(/Liquids converted from UNMIG mass/)).toBeNull();
+    expect(screen.queryByText(/GoM note/)).toBeNull();
+    // Empty docs_url renders <span> instead of href="#".
+    expect(document.querySelector('a[href="#"]')).toBeNull();
+    expect(screen.getByText("MASE / UNMIG").tagName).toBe("SPAN");
+
+    // External target=_blank links use rel="noopener noreferrer".
+    const blankLinks = Array.from(document.querySelectorAll('a[target="_blank"]'));
+    expect(blankLinks.length).toBeGreaterThan(0);
+    expect(blankLinks.every((el) => el.getAttribute("rel") === "noopener noreferrer")).toBe(true);
+
+    // Single-source selection renders methodology_note, formatted country, and aria-pressed toggles.
+    rerender(
+      <DashboardPane
+        meta={meta}
+        activeSource="us-gom"
+        selection={{ kind: "well", source: "us-gom", id: "W-1" }}
+        series={[]}
+        countryMonthly={{}}
+        loadingSeries={false}
+        seriesError={null}
+        wellPartitionsQueried={null}
+        wellNoSeriesReason="field_level_source"
+        activeProducts={["oil_prod"]}
+        onToggleProduct={vi.fn()}
+        unitSystem="oilfield_e3m3"
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        basinMonthly={{}}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/GoM note/)).toBeTruthy();
+    expect(screen.getByText(/US \(GoM\) \(BSEE\) reports monthly production/)).toBeTruthy();
+
+    // Switch to italy single-source overview with series data to check toggles & title.
+    rerender(
+      <DashboardPane
+        meta={meta}
+        activeSource="italy"
+        selection={{ kind: "overview" }}
+        series={[{ p: "2026-01-01", oil_prod: 1000, gas_prod: 200 }]}
+        countryMonthly={{}}
+        loadingSeries={false}
+        seriesError={null}
+        wellPartitionsQueried={null}
+        wellNoSeriesReason={null}
+        activeProducts={["oil_prod", "gor"]}
+        onToggleProduct={vi.fn()}
+        unitSystem="oilfield_e3m3"
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        basinMonthly={{}}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Liquids converted from UNMIG mass/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Italy (MASE / UNMIG)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Oil" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Gas" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "GOR" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("renders KpiStrip values for allSourcesOverview, field, and facility selections", () => {
+    const { rerender } = render(
+      <KpiStrip
+        selection={{ kind: "overview" }}
+        selectedField={null}
+        selectedFacility={null}
+        firstRow={null}
+        latestRow={null}
+        seriesLength={0}
+        unitSystem="oilfield_e3m3"
+        allSourcesOverview={{
+          latestOilBpd: 2_500_000,
+          latestGasE3m3d: 50_000,
+          firstPeriod: "1941-01-01",
+          lastPeriod: "2026-02-01",
+          sourceCount: 11,
+        }}
+      />,
+    );
+    expect(screen.getByText("2.5M")).toBeTruthy();
+    expect(screen.getByText("1941–2026")).toBeTruthy();
+    expect(screen.getByText("11")).toBeTruthy();
+
+    rerender(
+      <KpiStrip
+        selection={{ kind: "field", source: "brazil", id: "BUZIOS" }}
+        selectedField={{
+          source: "brazil",
+          field_id: "BUZIOS",
+          field_name: "Búzios",
+          basin: "Santos",
+          region: "RJ",
+          environment: "offshore",
+          operator: "Petrobras",
+          status: "Active",
+          water_depth_m: 1900,
+          area_km2: 416.5,
+          first_year: 2018,
+          last_year: 2026,
+          latest_period: "2026-02-01",
+          cum_oil_mmbbl: 1234.5,
+          latest_oil_bpd: 700_000,
+          latest_gas_e3m3d: 25_000,
+          lon: -42.5,
+          lat: -24.6,
+        }}
+        selectedFacility={null}
+        firstRow={{ p: "2018-04-01", oil_prod: 20_000 }}
+        latestRow={{ p: "2026-02-01", oil_prod: 700_000, gas_prod: 25_000 }}
+        seriesLength={95}
+        unitSystem="oilfield_e3m3"
+      />,
+    );
+    expect(screen.getByText("1234.5 MMbbl")).toBeTruthy();
+
+    rerender(
+      <KpiStrip
+        selection={{ kind: "facility", source: "brazil", id: "P-78" }}
+        selectedField={null}
+        selectedFacility={{
+          source: "brazil",
+          facility_id: "P-78",
+          facility_name: "P-78",
+          facility_type: "FPSO",
+          fields: "BÚZIOS",
+          basin: "Santos",
+          operator: "Petrobras",
+          status: "Active",
+          start_year: 2025,
+          water_depth_m: 1950,
+          oil_capacity_bpd: 180_000,
+          gas_capacity_e3m3d: 7200,
+          first_year: 2025,
+          last_year: 2026,
+          latest_period: "2026-02-01",
+          latest_oil_bpd: 150_000,
+          latest_gas_e3m3d: 5000,
+          oil_utilization: 0.833,
+          gas_utilization: 0.694,
+          lon: -42.5,
+          lat: -24.6,
+        }}
+        firstRow={{ p: "2025-10-01", oil_prod: 80_000 }}
+        latestRow={{ p: "2026-02-01", oil_prod: 150_000 }}
+        seriesLength={5}
+        unitSystem="oilfield_e3m3"
+      />,
+    );
+    expect(screen.getByText("83.3%")).toBeTruthy();
+    expect(screen.getByText("1950 m")).toBeTruthy();
+    expect(screen.getByText("Start 2025")).toBeTruthy();
+  });
+
+  it("initializes, updates, and disposes UtilizationChart", () => {
+    const { unmount } = render(
+      <UtilizationChart
+        rows={[
+          { p: "2026-01-01", oil_util: 0.5 },
+          { p: "2026-02-01", oil_util: 0.925 },
+        ]}
+      />,
+    );
+    expect(mockChartSetOption).toHaveBeenCalledOnce();
+    const [opt] = mockChartSetOption.mock.calls[0] as [{ series: { data: number[]; markLine: { data: { yAxis: number }[] } }[] }];
+    expect(opt.series[0].data).toEqual([50, 92.5]);
+    expect(opt.series[0].markLine.data).toEqual([{ yAxis: 100 }]);
+    unmount();
+    expect(mockChartDispose).toHaveBeenCalledOnce();
   });
 });

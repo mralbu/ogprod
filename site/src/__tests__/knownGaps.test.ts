@@ -139,4 +139,22 @@ describe("selectApplicableGaps", () => {
       }),
     ).toEqual([]);
   });
+
+  it("formats sub-national sourceLabel via formatCountryName", () => {
+    const gom: SourceMeta = {
+      ...makeBrazilSource(false),
+      id: "us-gom",
+      country: "United States",
+      country_code: "US",
+      publisher: "BSEE",
+    };
+    const gaps = selectApplicableGaps({
+      sourcesMeta: [gom],
+      selectionKind: "overview",
+      visibleProducts: ["gas_prod"],
+      series: OVERLAPPING_SERIES,
+    });
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0].sourceLabel).toBe("US (GoM) (BSEE)");
+  });
 });

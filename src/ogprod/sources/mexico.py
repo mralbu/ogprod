@@ -26,7 +26,7 @@ import re
 import unicodedata
 import zipfile
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import geopandas as gpd
@@ -158,38 +158,55 @@ def _normalize_environment(series: pd.Series | None, length: int) -> pd.Series:
     return series.map(map_env).astype("string")
 
 
+def _convert_spanish_date(val: object) -> object:
+    if pd.isna(val):
+        return pd.NA
+    text = str(val).strip().upper()
+    parts = text.split("-")
+    if (
+        len(parts) == 3
+        and parts[1] in _SPANISH_MONTHS
+        and parts[0].isdigit()
+        and parts[2].isdigit()
+    ):
+        try:
+            return date(int(parts[2]), int(_SPANISH_MONTHS[parts[1]]), int(parts[0])).isoformat()
+        except ValueError:
+            return pd.NA
+    parsed = pd.to_datetime(text, errors="coerce")
+    return parsed.strftime("%Y-%m-%d") if pd.notna(parsed) else pd.NA
+
+
 def _parse_spanish_date(series: pd.Series) -> pd.Series:
     """Parse ``DD-MMM-YYYY`` (Spanish 3-letter months, e.g. ``21-ABR-2020``) to ISO date."""
+    return series.map(_convert_spanish_date).astype("string")
 
-    def convert(val: object) -> object:
-        if pd.isna(val):
-            return pd.NA
-        text = str(val).strip().upper()
-        parts = text.split("-")
-        if len(parts) == 3 and parts[1] in _SPANISH_MONTHS:
-            return f"{parts[2]}-{_SPANISH_MONTHS[parts[1]]}-{parts[0].zfill(2)}"
-        parsed = pd.to_datetime(text, errors="coerce")
-        return parsed.strftime("%Y-%m-%d") if pd.notna(parsed) else pd.NA
 
-    return series.map(convert).astype("string")
+def _read_sih_zip(archive: zipfile.ZipFile, label: object) -> pd.DataFrame:
+    member = next(
+        (m for m in archive.namelist() if m.upper().endswith("POZOS_COMPILADO.CSV")),
+        next((m for m in archive.namelist() if m.lower().endswith(".csv")), None),
+    )
+    if member is None:
+        raise ValueError(f"Mexico SIH zip contains no CSV files: {label}")
+    with archive.open(member) as handle:
+        return _read_sih_bytes(handle.read())
 
 
 def _read_sih_csv(raw: base.RawFile) -> pd.DataFrame:
     """Read a Mexico SIH CSV (or ZIP containing ``POZOS_COMPILADO.csv``), skipping banner lines."""
-    if isinstance(raw, str | Path) and Path(raw).suffix.lower() == ".zip":
-        with zipfile.ZipFile(raw) as archive:
-            member = next(
-                (m for m in archive.namelist() if m.upper().endswith("POZOS_COMPILADO.CSV")),
-                next((m for m in archive.namelist() if m.lower().endswith(".csv")), None),
-            )
-            if member is None:
-                raise ValueError(f"Mexico SIH zip contains no CSV files: {raw}")
-            with archive.open(member) as handle:
-                return _read_sih_bytes(handle.read())
     if isinstance(raw, str | Path):
-        return _read_sih_bytes(Path(raw).read_bytes())
+        path = Path(raw)
+        if path.suffix.lower() == ".zip" or zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                return _read_sih_zip(archive, raw)
+        return _read_sih_bytes(path.read_bytes())
     raw.seek(0)
-    return _read_sih_bytes(raw.read())
+    data = raw.read()
+    if data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return _read_sih_zip(archive, "<stream>")
+    return _read_sih_bytes(data)
 
 
 def _read_sih_bytes(content: bytes) -> pd.DataFrame:
@@ -386,9 +403,13 @@ def _export_map_layer(
     }
     resp = base.post_with_retry(http, _EXPORT_URL, data={"params": json.dumps(req_payload)})
     result = resp.json()
+    if not isinstance(result, dict):
+        raise ValueError(
+            f"Mexico Mapa Hidrocarburos export returned non-object payload for {layer}"
+        )
     if "error" in result:
         raise ValueError(f"Mexico Mapa Hidrocarburos export failed for {layer}: {result['error']}")
-    if not isinstance(result, dict) or not result.get("filePath"):
+    if not result.get("filePath"):
         raise ValueError(f"Mexico Mapa Hidrocarburos export missing filePath for {layer}")
     file_path = str(result["filePath"]).replace("\\", "/")
     ext = file_path.rsplit(".", 1)[-1].lower()
@@ -571,7 +592,8 @@ class Mexico(base.Source):
         Well-level ``PRODUCCION_POZOS.zip`` (~155 MB) is also supported by
         ``parse_production`` when passed via ``files=``.
         """
-        del client, year, environment, recent
+        del client, year, recent
+        base.normalize_environment_filter(environment, self.name)
         return [
             base.RemoteFile(
                 url=_CAMPOS_PROD_URL,

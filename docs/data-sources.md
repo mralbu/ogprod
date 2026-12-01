@@ -127,22 +127,18 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 
 ---
 
-### 3. USA — Federal Offshore (BSEE / BOEM *OGOR-A*)
+### 3. USA — Federal Offshore (BSEE / BOEM *OGOR-A*) *(Built in v2)*
 
-- **Suggested slug:** `us-gom` (or `us-ocs` if Pacific OCS is included alongside the Gulf) (`US`)
-- **Status:** Empirically verified v1 design spec exists at `395cf68:docs/superpowers/specs/2026-07-11-bsee-connector-design.md`; `"us-gom"` is already noted as an example sub-national slug in [data-architecture.md](data-architecture.md).
+- **Slug:** `us-gom` (`US`) — **implemented in `src/ogprod/sources/us_gom.py`** (see [data-architecture.md](data-architecture.md#38-priority-8--usa-federal-offshore-gulf-of-mexico-bsee--boem-ogor-a)).
 - **Production:**
   - Per-year bulk ASCII zips from **1996–present** (`https://www.data.bsee.gov/Production/Files/ogora{YYYY}delimit.zip`, plus rolling current-year `ogoradelimit.zip`, regenerated bi-monthly; ~100 MB total uncompressed). Historical pre-1996 archives back to 1947 also exist.
   - Fixed 19-column comma-delimited ASCII with **no header row**, quoted space/zero-padded fields: `MON_O_PROD_VOL` (`bbl`), `MON_G_PROD_VOL` (`Mcf`), `MON_WTR_PROD_VOL` (`bbl`), `API_WELL_NUMBER` (12-digit), `FIELD_NAME_CODE`, `AREA_BLOCK`, `SORT_NAME` (operator).
-  - **Grain quirk:** OGOR-A reports per *completion/interval*; sum completions to `(API_WELL_NUMBER, period, field_id)` and drop ~40% all-zero status rows. Injection volumes appear in `INJECTION_VOLUME` (requires fluid-type check via `PRODUCT_CODE` / OGOR-B before mapping to `water_inj`/`gas_inj`).
-  - **Pacific OCS:** Separate production download exists under BOEM/BSEE Pacific Production if full US OCS coverage is desired.
-- **Geospatial layers:**
-  - `geo/wells`: `https://www.data.bsee.gov/Well/Files/BoreholeRawData.zip` (~3.5 MB, regenerated daily, ~57k boreholes with `API_WELL_NUMBER`, `WELL_NAME`, `SURF_LONGITUDE`/`SURF_LATITUDE`, `BOREHOLE_STAT_CD`).
-  - `geo/facilities`: BOEM `Platforms` shapefile/geodatabase on `data.boem.gov/Main/Mapping.aspx` (updated frequently; all offshore structures) plus BSEE Platform Structure ASCII tables (`PlatStrucRawData` / `water_depth`, install/removal dates).
-  - `geo/fields`: BOEM does **not** publish geological field polygons — only administrative `Active Lease Polygons`, `Blocks`, and `Unit Polygons` on `data.boem.gov/Main/Mapping.aspx`. Either leave `geo/fields` empty/metadata-only (using `FIELD_NAME_CODE` on production) or dissolve leases/units by field code as an approximation.
-- **CRS & upstream naming quirks:**
-  - BOEM Gulf mapping files store coordinates in **NAD 27** (`EPSG:4267`) — reproject explicitly to `EPSG:4326`.
-  - **Naming watch-item:** In 2025/2026 BOEM/BSEE UI and metadata renamed "Gulf of Mexico (GOM/GOMR)" to **"Gulf of America (GOA/GOAR)"**. Verify file paths and keep our slug/label choice deliberate.
+  - **Grain quirk:** OGOR-A reports per *completion/interval*; `us_gom.py` sums completions to `(API_WELL_NUMBER, field_id, period)` and drops net-zero status rows (while preserving negative completion offsets during summation). `INJECTION_VOLUME` is omitted because OGOR-A does not distinguish injected fluid type (water vs gas).
+- **Geospatial layers (reprojected from NAD 27 `EPSG:4267` to `EPSG:4326`):**
+  - `geo/fields`: BOEM clipped OCS block polygons (`blk_clip.zip`) joined to `mastdatadelimit.zip` and dissolved by `FIELD_NAME_CODE` (~1,485 block-dissolved field ring-fences with `area_km2` in `EPSG:5070`), enriched with official field nicknames from `appendcdelimit.zip` (and `geometry = NULL` metadata rows for unmatched fields).
+  - `geo/facilities`: BSEE Platform Structures (`PlatStrucRawData.zip` → `mv_platstruc_structures.txt`, ~7,091 offshore structures with water depth, structure type, operator, install/removal dates).
+  - `geo/wells`: BSEE Boreholes (`BoreholeRawData.zip` → `mv_boreholes_all.txt`, filtered to `REGION_CODE == "G"`, ~55.6k Gulf boreholes with 12-digit `API_WELL_NUMBER`, status, operator, and spud/TD dates; `web_wells = True`, `search_all_wells = False`).
+- **Upstream naming watch-item:** In 2025/2026 BOEM/BSEE UI and metadata renamed "Gulf of Mexico (GOM/GOMR)" to **"Gulf of America (GOA/GOAR)"**; the `us-gom` slug and download paths remain stable.
 - **Scale & CI:** ~100 MB raw archive, plain HTTPS GET, no auth or WAF. Historical zips are regenerated on restatements (absorbed cleanly by v2 upserts). Very CI-friendly.
 - **Licence:** US federal government work (public domain) — ideal for the public Hugging Face mirror.
 - **Links:**
@@ -197,24 +193,22 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 
 ---
 
-### 6. Colombia — ANH (`datos.gov.co`)
+### 6. Colombia — ANH (`datos.gov.co`) + SGC BIP *(Built in v2)*
 
-- **Suggested slug:** `colombia` (`CO`)
+- **Slug:** `colombia` (`CO`) — **implemented in `src/ogprod/sources/colombia.py`** (see [data-architecture.md](data-architecture.md#37-priority-7--colombia-anh--datosgovco)).
 - **Why high priority:** Clean, credential-free Socrata API on Colombia's national open-data portal with explicit **CC BY-SA 4.0** licensing, covering ~750k bbl/d of South American production (Llanos, Magdalena, Putumayo, offshore Caribbean gas).
 - **Production:**
-  - Two consolidated monthly field-level datasets covering **2014–2026**, updated quarterly (last verified update June 2, 2026):
-    - **Crude oil (`fdvb-hsrf`, ~53.2k rows):** `vigencia`, `mes`, `departamento`, `municipio`, `operadora`, `contrato`, `tipo_contrato`, `campo`, `longitud`, `latitud`, `produccion_bls`, `geolocalizacion`.
-    - **Gas (`5dux-bfvx`, ~71.3k rows):** same schema with `produccionkpc` (thousand cubic feet = `Mcf`).
-  - Exportable directly as CSV, JSON, or OData via Socrata (`https://www.datos.gov.co/resource/<id>.csv?$limit=...`).
-  - **Quirks verified on live schema:**
-    - `produccion_bls` and `produccionkpc` are typed as **Text** (must strip formatting/parse numerically).
-    - Missing coordinates are encoded as **`(0, 0)`** (`0 = Referencia no Suministrada`) — must replace `(0, 0)` with `NULL` geometry.
-    - `MunicipiosNN` appears for unallocated municipal records; aggregate/deduplicate carefully if a field spans multiple municipalities in the same month!
-    - Does not include produced water or injection.
+  - Two consolidated monthly field-level datasets covering **2014–present**, fetched in 5-year chunks plus individual recent years:
+    - **Crude oil (`fdvb-hsrf`):** `vigencia`, `mes`, `departamento`, `operadora`, `campo`, `produccion_bls`.
+    - **Gas (`5dux-bfvx`):** same schema with `produccionkpc` (thousand cubic feet = `Mcf`).
+  - **Quirks handled in `colombia.py`:**
+    - `produccion_bls` and `produccionkpc` are typed as **Text** (stripped/parsed numerically).
+    - Missing coordinates `(0, 0)` (`0 = Referencia no Suministrada`) are replaced with `NULL` geometry.
+    - Multi-municipality rows (including `MunicipiosNN`) for the same `(field_id, period)` are summed, taking metadata from the primary producing municipality; `DEPARTAMENTO NN` maps to `NULL`; water and injection are unreported.
 - **Geospatial layers:**
-  - Field **point** coordinates are embedded in the Socrata tables (`latitud`/`longitud`), not polygons.
-  - Contract/area polygons and wells live in ANH's *Geovisor de Tierras* (`geovisor.anh.gov.co/tierras/`) — needs probing for programmatic WFS/ArcGIS export; otherwise Colombia starts with field metadata/points or centroid-only until polygons are wired up (note: `geo/fields` currently requires `Polygon`/`MultiPolygon`, so check whether to source polygons from ANH Geovisor or store `geometry = NULL` initially).
-- **Scale & CI:** Tiny (~125k rows combined), fast Socrata download, very CI-friendly.
+  - `geo/fields`: Official ANH RUTY reservoir polygons (`Yacimientos:Yacimientos` OGC WFS, dissolved by `field_id` with `area_km2` in `EPSG:9377`), reconciled against Socrata field names (~99.2% of 2024 oil, ~97.8% of 2024 gas) with `geometry = NULL` metadata rows for unreconciled fields, and enriched with `basin` + `environment` from ANH Geovisor `Cuenca Sedimentaria` polygons.
+  - `geo/wells`: Servicio Geológico Colombiano (SGC) BIP (`EPIS/EPIS_V2/MapServer/0`, ~27.5k wellbores in `EPSG:4326`; `web_wells = True`, `search_all_wells = False`).
+- **Scale & CI:** Compact (~125k production rows combined), fast Socrata/ArcGIS/WFS downloads, refreshed twice-monthly in CI.
 - **Licence:** **Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0)**.
 - **Links:**
   - [Producción Fiscalizada Crudo Consolidada (`fdvb-hsrf`)](https://www.datos.gov.co/Minas-y-Energ-a/Produccion-Fiscalizada-Crudo-Consolidada/fdvb-hsrf)
@@ -260,19 +254,17 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 
 ---
 
-### 9. Italy — MASE / UNMIG
+### 9. Italy — MASE / UNMIG *(Built in v2)*
 
-- **Suggested slug:** `italy` (`IT`)
-- **Why useful:** Surprisingly clean European onshore + Mediterranean/Adriatic offshore source with a single CSV and explicit **CC BY 4.0** licence.
+- **Slug:** `italy` (`IT`) — **implemented in `src/ogprod/sources/italy.py`** (see [data-architecture.md](data-architecture.md#311-priority-11--italy-mase--unmig)).
+- **Why useful:** Clean European onshore + Mediterranean/Adriatic offshore source with a single CSV and explicit **CC BY 4.0** licence.
 - **Production:**
-  - Single CSV (`anni 2004–2026`, updated Oct 27, 2026 through Aug 2026 — ~2-month lag) covering natural gas (`Sm³`), crude oil (`kg`), and condensate/*gasolina* (`kg`) per production concession (*concessione di coltivazione*), onshore and offshore.
-  - **Unit caveat:** Crude oil and condensate are reported by **mass (`kg`)**, not volume! Converting `kg` → `bbl` requires either per-concession API/density data or a clearly documented standard density factor (e.g., 1 tonne ≈ 7.33 bbl / specific gravity ~0.855), which introduces ~5–10% error on heavy vs light crudes (Val d'Agri vs Sicily).
-- **Geospatial layers:**
-  - **WebGIS UNMIG** (hosted on Esri ArcGIS Online) exposes:
-    - `geo/fields`: `Concessioni di coltivazione` (concession polygons with operator, equity shares, dates).
-    - `geo/facilities`: `Piattaforme marine` (WGS84 points with **build year, structure type, water depth, linked wells**) and onshore `Centrali di raccolta e trattamento`.
-    - `geo/wells`: `Pozzi produttivi`.
-  - *Needs live probe:* locate the underlying ArcGIS FeatureServer URLs from WebGIS UNMIG and check direct CSV/XML exports on `elenco-dei-titoli-minerari`.
+  - Single semicolon-delimited CSV (`produzione-YYYY.csv`, 2004–present, scraped dynamically from the UNMIG production page) covering natural gas (`Sm³` → `e3m3/d`), crude oil (`kg` → `bbl/d`), condensate/*gasolina* (`kg` → `bbl/d`), and LPG/*GPL* (`kg` → `bbl/d`) per production concession (*concessione di coltivazione*), onshore and offshore.
+  - **Unit caveat:** Liquids are reported by **mass (`kg`)** and converted using Energy Institute / BP & IEA standard factors (`7.33 bbl/t` crude, `8.5 bbl/t` condensate, `11.6 bbl/t` LPG) per [ADR 0013](adr/0013-mass-to-barrel-conversion.md), exposed via `Italy.methodology_note`.
+- **Geospatial layers (all three via static UNMIG KML/CSV downloads, `EPSG:4326`):**
+  - `geo/fields`: `titoli-idrocarburi.kml` (filtered via `titoli-idrocarburi.csv` to exclude exploration permits) dissolved and merged with gas storage concessions (`titoli-stoccaggio.kml`).
+  - `geo/facilities`: offshore platforms (`piattaforme.csv`) and onshore gathering/treatment plants (`centrali-idrocarburi.csv`).
+  - `geo/wells`: productive wells (`pozzi-idrocarburi.csv`, ~1.5k wells; `web_wells = True`, `search_all_wells = False`).
 - **Licence:** **Creative Commons Attribution 4.0 (CC BY 4.0)**.
 - **Links:**
   - [UNMIG Produzione nazionale di idrocarburi (CSV)](https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/)
@@ -363,21 +355,20 @@ Useful for `ogprod audit` national total cross-checks rather than well/field ing
 
 ---
 
-## Architectural Decisions Before Adding Source #4+
+## Settled Conventions & Remaining Expansion Candidates
 
-Before implementing the next wave of connectors, decide on a few small cross-cutting conventions (record any schema changes in `docs/adr/`):
+The cross-cutting architectural conventions established across the 11 built connectors are documented in `docs/adr/`:
 
-1. **Sub-national slugs & country rollups:** Adding `us-gom`, `us-ak`, `canada-nl`, or `canada-ab` means multiple `source` values share one `country_code` (`US` or `CA`). Verify whether `export_web.py` (`country_monthly` rollup) and `site/` source switchers group by `source` or `country_code`.
-2. **Partial-geo sources:** Some strong sources lack field polygons (e.g. `us-gom` has leases/units not geological field polygons; `us-ak` has wells & facilities; `colombia` has field points in Socrata). `validate_geo` already allows `geometry = NULL` metadata rows — confirm how `export_web.py` and the map pane should represent point-only or polygon-less sources.
-3. **CRS reprojection helper in `geo.py`:** BSEE/BOEM and Alaska AOGCC use **NAD 27** (`EPSG:4267`), while NLOG and Denmark ENS use **ED50** (`EPSG:4230` / `EPSG:23031` / `EPSG:23032`). Centralizing a tested `to_wgs84(gdf)` helper prevents silent datum offsets of 50–200 m.
+1. **Sub-national slugs & country rollups ([ADR 0011](adr/0011-multi-country-scaling-and-overview.md)):** Multiple `source` slugs sharing a `country_code` (`us-gom`, `us-ak`) are rolled up per `source` in `country_monthly` and formatted with sub-national qualifiers (`US (GoM)`, `US (AK)`) in the Web Explorer dropdown switcher.
+2. **Partial-geo sources:** Sources without all three spatial layers omit unrepresented layers or keep `geometry = NULL` metadata rows (`validate_geo` permits `geometry = NULL`), e.g. `us-ak` ships `geo/fields` (ADNR Units/PAs) and `geo/wells` (AOGCC) while omitting `geo/facilities`, `argentina` ships `geo/fields` + `geo/wells`, and `guyana` ships `geo/fields` + `geo/facilities`.
+3. **Centralized CRS reprojection & repair (`geo.py`):** Non-WGS84 sources (**NAD 27** `EPSG:4267` for `us-gom`, **NAD 83** `EPSG:4269` / `EPSG:4267` for `us-ak`, **ED50 / UTM 31N** `EPSG:23031` for `netherlands`) pass `crs=...` to `geo.prepare_geo()`, which repairs invalid geometries (`make_valid()`), strips non-polygonal artifacts, and reprojects to `EPSG:4326`.
 4. **Mass-to-volume and reference-condition policies:**
-   - **Gas reference conditions:** NLOG and ENS report `Nm³` (0 °C) vs `Sm³` (15 °C) in Sodir/ANP (~5.5% difference). Decide whether to convert `Nm³ → Sm³` in `units.py` or document the standard-condition nuance.
-   - **Mass-reported crude:** Italy UNMIG reports `kg`; decide whether `ogprod` accepts assumed-density conversion or requires volumetric reporting.
-5. **Mirror redistribution check:** Confirm licence compatibility before enabling `scripts/publish_mirror.py` for any new source (public domain / CC BY / CC BY-SA are clear; verify NSTA User Agreement, Argentine portal terms, and AER copyright rules).
-6. **Tiered well granularity & overview scaling ([ADR 0011](adr/0011-multi-country-scaling-and-overview.md)):** Keep well-level production and Layer-2 well maps for offshore / low-well-count sources (< ~30k producing wells), default high-well-count onshore sources to field-level rollups in the public mirror & Web Explorer (with optional local well-level parsing in Python), and use split per-source lines on the `"All Sources"` overview to avoid lag cliffs.
+   - **Gas reference conditions:** `netherlands` preserves `Nm³` (0 °C) and discloses the ~5.5% reference difference vs 15 °C `Sm³` via `Source.methodology_note`.
+   - **Mass-reported crude:** `italy` converts `kg` using standard Energy Institute / BP & IEA factors ([ADR 0013](adr/0013-mass-to-barrel-conversion.md)) disclosed via `Source.methodology_note`.
+5. **Duplicate production keys & scaling:** Per-source key merge rules live in [ADR 0004](adr/0004-duplicate-production-keys.md), and tiered well granularity (`web_wells`, `search_all_wells`) plus split-line `"All Sources"` comparison follow [ADR 0011](adr/0011-multi-country-scaling-and-overview.md).
 
-### Recommended Expansion Waves
+### Remaining Tier 2 Expansion Candidates
 
-- **Option A — Complete the North Sea (`uk`, `netherlands`, `denmark`):** All three are compact, CI-friendly, and provide full field/facility/well spatial layers that pair directly with `norway` on the map — instantly making `ogprod` a complete public North Sea explorer (with injection data in UK, NL, and DK).
-- **Option B — Expand the Americas (`argentina`, `us-gom`, `us-ak`, `colombia`):** Highest production volume and well-level granularity (`argentina` + `us-gom` + `us-ak` are all well-level; `argentina` was already built in v1 and `us-gom` is already spec'd), covering Vaca Muerta, the US Gulf, Alaska (with injection & NGL), and Colombia alongside Brazil and Mexico.
-- **Option C — Mixed highest-ROI pair (`uk` + `us-gom` or `argentina`):** Adds a major new basin on each side of the Atlantic while testing both an ArcGIS Hub field-level source (`uk`) and a well-level source (`us-gom` or `argentina`) on v2's mirror & static site.
+- **Complete the North Sea (`denmark`):** Adds ENS offshore field production (monthly 2018+, yearly 1972+) and full `ED50 / UTM 32N` field/facility/well layers alongside `norway`, `uk`, and `netherlands`.
+- **North Atlantic Offshore (`canada-nl`):** Compact 5-field / 4-hub dataset from C-NLOER covering Hibernia, Hebron, Terra Nova, and White Rose.
+- **Western Canada (`canada-ab`, `canada-sk`, `canada-bc`):** High-volume Petrinex / AER / BCER onshore datasets requiring AER reproduction-licence verification and careful ADR 0011 partitioning.

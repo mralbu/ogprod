@@ -349,3 +349,34 @@ def test_audit_store_source_filter_skips_unrelated_corrupt_partitions(tmp_path: 
 
     with pytest.raises(ValueError, match="invalid source name"):
         audit.audit_store(tmp_path, source="../outside", reference_date=date(2026, 10, 1))
+
+
+@given(
+    bad_env=st.text(min_size=1, max_size=24).filter(
+        lambda s: s.strip().lower() not in {"onshore", "offshore"}
+    )
+)
+def test_normalize_environment_filter_rejects_invalid_values(bad_env: str) -> None:
+    assert base.normalize_environment_filter(None, "demo") is None
+    assert base.normalize_environment_filter("  ONSHORE ", "demo") == "onshore"
+    assert base.normalize_environment_filter("OffShore", "demo") == "offshore"
+    with pytest.raises(ValueError, match="demo environment"):
+        base.normalize_environment_filter(bad_env, "demo")
+
+
+def test_audit_store_handles_missing_geo_with_typed_empty_views(tmp_path: Path) -> None:
+    table = base.build_production_table(
+        source="norway",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(["1"]),
+        entity_name=pd.Series(["TROLL"]),
+        period=pd.Series([date(2026, 9, 1)]),
+        field_id=pd.Series(["1"]),
+        field_name=pd.Series(["TROLL"]),
+        environment=pd.Series(["offshore"]),
+        rates={"oil_prod": pd.Series([1000.0])},
+    )
+    write_production(table, root=tmp_path)
+    report = audit.audit_store(tmp_path, source="norway", reference_date=date(2026, 10, 1))
+    assert report.ok
+    assert report.findings == ()

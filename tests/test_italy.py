@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from ogprod import export_web, schema, sources, store, units
@@ -304,3 +304,69 @@ def test_italy_kml_utf8_accents_float_parsing_and_geo_dedup(tmp_path: Path) -> N
     )
     wells = sources.get("italy").parse_geo(schema.GeoKind.WELLS, [dup_wells])
     assert list(wells["well_id"]) == ["5"]
+
+
+def test_italy_year_sort_kml_bowtie_repair_and_mineral_backfill(tmp_path: Path) -> None:
+    html = """
+    <a href="https://unmig.mase.gov.it/z-archive/produzione-2024.csv">2024</a>
+    <a href="https://unmig.mase.gov.it/a-current/produzione-2026.csv">2026</a>
+    """
+    assert italy._discover_prod_csv_url(html).endswith("produzione-2026.csv")
+
+    # Mineral row backfill: first row missing Operatore/Regione/Ub, second fills them.
+    csv_text = (
+        "Anno;Minerale;Titolo;Regione;Ub;Operatore;Gennaio\n"
+        "2025;Olio;CAMPO X;;;;1000\n"
+        "2025;Gas;CAMPO X;Basilicata;T;ENI;5000\n"
+    )
+    df = italy.parse_production(io.BytesIO(csv_text.encode("utf-8-sig"))).to_pandas()
+    assert len(df) == 1
+    assert df.loc[0, "region"] == "Basilicata"
+    assert df.loc[0, "environment"] == "onshore"
+    assert df.loc[0, "operator"] == "ENI"
+
+    # Self-intersecting bowtie KML polygon is repaired before unary_union.
+    kml = tmp_path / "bowtie.kml"
+    kml.write_text(
+        """<kml><Document>
+  <Placemark><name>BOWTIE</name><Polygon><outerBoundaryIs><LinearRing><coordinates>
+    16.0,40.0,0 16.1,40.1,0 16.1,40.0,0 16.0,40.1,0 16.0,40.0,0
+  </coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+  <Placemark><name>BOWTIE</name><Polygon><outerBoundaryIs><LinearRing><coordinates>
+    16.1,40.0,0 16.2,40.0,0 16.2,40.1,0 16.1,40.1,0 16.1,40.0,0
+  </coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+</Document></kml>""",
+        encoding="utf-8",
+    )
+    polys = italy._parse_kml_polygons(kml)
+    assert "BOWTIE" in polys
+    assert polys["BOWTIE"][1].is_valid
+
+
+_COORD_SAMPLE = st.one_of(
+    st.floats(min_value=-360.0, max_value=360.0, allow_nan=False, allow_infinity=False),
+    st.just(float("nan")),
+    st.just(float("inf")),
+    st.just(float("-inf")),
+)
+
+
+@given(lon=_COORD_SAMPLE, lat=_COORD_SAMPLE)
+@example(lon=0.0, lat=0.0)
+def test_italy_valid_point_rejects_null_island_and_oob(lon: float, lat: float) -> None:
+    import math
+
+    pt = italy._valid_point(lon, lat)
+    should_be_valid = (
+        math.isfinite(lon)
+        and math.isfinite(lat)
+        and (-180.0 <= lon <= 180.0)
+        and (-90.0 <= lat <= 90.0)
+        and not (lon == 0.0 and lat == 0.0)
+    )
+    if should_be_valid:
+        assert pt is not None
+        assert pt.x == lon
+        assert pt.y == lat
+    else:
+        assert pt is None

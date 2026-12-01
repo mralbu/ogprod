@@ -459,3 +459,33 @@ def test_uk_rate_conversions_match_calendar_day_averages(
     expected_gas = (agas_ksm3 + dgas_ksm3) / days
     assert math.isclose(float(row["oil_prod"]), expected_oil, rel_tol=1e-5, abs_tol=1e-4)
     assert math.isclose(float(row["gas_prod"]), expected_gas, rel_tol=1e-5, abs_tol=1e-4)
+
+
+def test_uk_date_epoch_ms_and_arcgis_guards() -> None:
+    import pandas as pd
+
+    dates = uk._parse_ym_date(pd.Series(["2020/02/29", "2021/02/29", "2024/04/31"]))
+    assert dates.iloc[0] == "2020-02-29"
+    assert pd.isna(dates.iloc[1])
+    assert pd.isna(dates.iloc[2])
+
+    epochs = pd.Series([float("inf"), float("nan"), 1e20, 1280620800000.0])
+    iso = uk._epoch_ms_to_iso(epochs)
+    yrs = uk._epoch_ms_to_year(epochs)
+    assert pd.isna(iso.iloc[0])
+    assert pd.isna(iso.iloc[1])
+    assert pd.isna(iso.iloc[2])
+    assert iso.iloc[3] == "2010-08-01"
+    assert pd.isna(yrs.iloc[0])
+    assert pd.isna(yrs.iloc[1])
+    assert pd.isna(yrs.iloc[2])
+    assert int(yrs.iloc[3]) == 2010
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=["not-a-dict"], request=req)
+
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(handler)) as client,
+        pytest.raises(ValueError, match="non-object JSON"),
+    ):
+        uk._discover_pprs_years(client, "1=1")

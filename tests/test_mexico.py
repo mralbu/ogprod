@@ -368,3 +368,31 @@ def test_mexico_hyphenated_field_join_zip_member_and_dup_nan(tmp_path: Path) -> 
     assert dup_tbl.loc[0, "field_id"] == "KU MALOOB ZAAP"
     assert dup_tbl.loc[0, "oil_prod"] == pytest.approx(15_000.0)
     assert pd.isna(dup_tbl.loc[0, "condensate_prod"])
+
+
+def test_mexico_binaryio_zip_invalid_spanish_date_and_export_errors(tmp_path: Path) -> None:
+    import io
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.write(DATA_DIR / "mexico_pozos_sample.csv", arcname="POZOS_COMPILADO.csv")
+    buf.seek(0)
+    from_stream = mexico.Mexico().parse_production(buf)
+    assert from_stream.num_rows == 1
+
+    dates = mexico._parse_spanish_date(pd.Series(["29-FEB-2020", "31-FEB-2020", "bad-date"]))
+    assert dates.iloc[0] == "2020-02-29"
+    assert pd.isna(dates.iloc[1])
+    assert pd.isna(dates.iloc[2])
+
+    with pytest.raises(ValueError, match="environment"):
+        mexico.Mexico().discover_production(environment="deepwater")
+
+    def bad_handler(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=["unexpected-list"], request=req)
+
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(bad_handler)) as client,
+        pytest.raises(ValueError, match="non-object payload"),
+    ):
+        mexico._export_map_layer(client, "cmp_cmp_rsv", "campos", tmp_path / "campos.zip")

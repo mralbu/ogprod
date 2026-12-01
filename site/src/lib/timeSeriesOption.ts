@@ -48,11 +48,14 @@ function formatAxisTick(v: number): string {
   return String(v);
 }
 
-function buildGapMarkAreas(
-  periods: readonly string[],
-  gaps: readonly KnownGap[],
-): [{ name: string; xAxis: string }, { xAxis: string }][] {
+interface GapMarkers {
+  areas: [{ name: string; xAxis: string }, { xAxis: string }][];
+  singleMonths: string[];
+}
+
+function buildGapMarkers(periods: readonly string[], gaps: readonly KnownGap[]): GapMarkers {
   const areas: [{ name: string; xAxis: string }, { xAxis: string }][] = [];
+  const singleMonths: string[] = [];
   for (const g of gaps) {
     const startYm = g.start.slice(0, 7);
     const endYm = g.end.slice(0, 7);
@@ -65,10 +68,14 @@ function buildGapMarkAreas(
       }
     }
     if (first !== null && last !== null) {
-      areas.push([{ name: "Reporting gap", xAxis: first }, { xAxis: last }]);
+      if (first === last) {
+        singleMonths.push(first);
+      } else {
+        areas.push([{ name: "Reporting gap", xAxis: first }, { xAxis: last }]);
+      }
     }
   }
-  return areas;
+  return { areas, singleMonths };
 }
 
 function mapGapsToSeries(
@@ -214,10 +221,12 @@ export function buildTimeSeriesOption({
       data,
     };
 
+    type MarkLineItem = NonNullable<NonNullable<LineSeriesOption["markLine"]>["data"]>[number];
+    const markLineData: MarkLineItem[] = [];
+
     if (col === "oil_prod" && convertedCap !== null) {
-      baseSeries.markLine = {
-        silent: true,
-        symbol: "none",
+      markLineData.push({
+        yAxis: convertedCap,
         lineStyle: { color: "#dc2626", type: "dashed", width: 1.5 },
         label: {
           formatter: `Oil Capacity: ${Math.round(convertedCap).toLocaleString()} ${unitMeta.liquidUnit}`,
@@ -225,14 +234,13 @@ export function buildTimeSeriesOption({
           color: "#b91c1c",
           fontSize: 10,
         },
-        data: [{ yAxis: convertedCap }],
-      };
+      });
     }
 
     const colGaps = gapsBySeries.get(col);
     if (colGaps && colGaps.length > 0) {
-      const gapAreas = buildGapMarkAreas(periods, colGaps);
-      if (gapAreas.length > 0) {
+      const { areas, singleMonths } = buildGapMarkers(periods, colGaps);
+      if (areas.length > 0) {
         baseSeries.markArea = {
           silent: true,
           itemStyle: {
@@ -248,9 +256,32 @@ export function buildTimeSeriesOption({
             fontSize: 10,
             fontFamily: SANS_FONT,
           },
-          data: gapAreas,
+          data: areas,
         };
       }
+      for (const month of singleMonths) {
+        markLineData.push({
+          xAxis: month,
+          name: "Reporting gap",
+          lineStyle: { color: "#d97706", type: "dashed", width: 1.5 },
+          label: {
+            show: true,
+            formatter: "Reporting gap",
+            position: "insideEndTop",
+            color: "#92400e",
+            fontSize: 10,
+            fontFamily: SANS_FONT,
+          },
+        });
+      }
+    }
+
+    if (markLineData.length > 0) {
+      baseSeries.markLine = {
+        silent: true,
+        symbol: "none",
+        data: markLineData,
+      };
     }
     return baseSeries;
   });

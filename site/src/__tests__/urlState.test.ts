@@ -53,4 +53,34 @@ describe("URL query-param state sync", () => {
     expect(parsed.products).toEqual(["oil_prod", "gas_prod"]);
     expect(parsed.units).toBe(DEFAULT_UNITS);
   });
+
+  it("round-trips basin selections and handles fallback source or malformed entity params", () => {
+    const basinState = {
+      source: "brazil",
+      selection: { kind: "basin" as const, source: "brazil", basin: "Santos" },
+      products: DEFAULT_PRODUCTS,
+      units: DEFAULT_UNITS,
+    };
+    const qs = serializeUrlState(basinState);
+    expect(qs).toContain("entity=basin%3Abrazil%2FSantos");
+    expect(parseUrlState(qs)).toEqual(basinState);
+
+    const fallbackBasin = parseUrlState("?source=argentina&entity=basin:Neuquina");
+    expect(fallbackBasin.selection).toEqual({
+      kind: "basin",
+      source: "argentina",
+      basin: "Neuquina",
+    });
+
+    for (const bad of [
+      "?entity=no-colon",
+      "?entity=unknown:brazil/X",
+      "?entity=field:brazil/",
+      "?entity=field:/X",
+      "?entity=field:all/X",
+      "?entity=field:X",
+    ]) {
+      expect(parseUrlState(bad).selection).toEqual({ kind: "overview" });
+    }
+  });
 });

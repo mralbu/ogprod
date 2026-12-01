@@ -3,6 +3,7 @@ import {
   clearDataClientCaches,
   loadFacilityMonthlyShard,
   loadFieldMonthlyShard,
+  loadInitialBundle,
   loadSearchIndex,
 } from "../lib/dataClient";
 
@@ -89,5 +90,34 @@ describe("dataClient cache eviction and 404 handling", () => {
     expect(shard).toEqual({});
     const requestedUrl = String(fetchMock.mock.calls[0]?.[0] ?? "");
     expect(requestedUrl).toContain("rollups/field_monthly/..%2Fcountry_monthly.json");
+  });
+
+  it("loads all 5 initial bundle JSON assets and rejects on HTTP failure", async () => {
+    const payloads: Record<string, unknown> = {
+      "meta.json": { schema_version: 2, sources: [] },
+      "rollups/country_monthly.json": { brazil: [] },
+      "rollups/basin_monthly.json": {},
+      "rollups/fields_summary.json": [],
+      "rollups/facilities_summary.json": [],
+    };
+    globalThis.fetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      const match = Object.entries(payloads).find(([suffix]) => url.endsWith(suffix));
+      if (!match) return new Response("missing", { status: 404 });
+      return new Response(JSON.stringify(match[1]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const bundle = await loadInitialBundle();
+    expect(bundle.meta.schema_version).toBe(2);
+    expect(bundle.countryMonthly).toEqual({ brazil: [] });
+    expect(bundle.fieldsSummary).toEqual([]);
+
+    globalThis.fetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("bad gateway", { status: 502 }));
+    await expect(loadInitialBundle()).rejects.toThrow(/502/);
   });
 });

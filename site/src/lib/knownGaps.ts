@@ -7,6 +7,7 @@ import type {
   SourceMeta,
 } from "../types/data";
 import { isDerivedSeries } from "../types/data";
+import { formatCountryName } from "./sourceLabels";
 import { DERIVED_SPECS } from "./units";
 
 export interface ScopedKnownGap extends KnownGap {
@@ -56,7 +57,7 @@ export function selectApplicableGaps({
 
   const gaps: ScopedKnownGap[] = [];
   for (const src of sourcesMeta) {
-    const sourceLabel = `${src.country} (${src.publisher})`;
+    const sourceLabel = `${formatCountryName(src.id, sourcesMeta)} (${src.publisher})`;
     for (const g of src.known_gaps) {
       if (!effectiveColumns.has(g.column)) continue;
       if (selectionKind === "overview" && g.resolved_in_country_rollup) continue;
