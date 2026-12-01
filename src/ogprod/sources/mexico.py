@@ -179,7 +179,7 @@ def _read_sih_csv(raw: base.RawFile) -> pd.DataFrame:
     if isinstance(raw, str | Path) and Path(raw).suffix.lower() == ".zip":
         with zipfile.ZipFile(raw) as archive:
             member = next(
-                (m for m in archive.namelist() if m.upper().endswith("POZOS_COMPILADO.csv")),
+                (m for m in archive.namelist() if m.upper().endswith("POZOS_COMPILADO.CSV")),
                 next((m for m in archive.namelist() if m.lower().endswith(".csv")), None),
             )
             if member is None:
@@ -361,15 +361,19 @@ def _parse_pozos_frame(frame: pd.DataFrame, cols: dict[str, str]) -> pa.Table:
     )
 
 
+def _sum_min_count(series: pd.Series) -> float:
+    return float(series.sum(min_count=1))
+
+
 def _aggregate_duplicate_keys(
     work: pd.DataFrame, key: list[str], rate_cols: list[str]
 ) -> pd.DataFrame:
     if not work.duplicated(subset=key).any():
         return work
     meta_cols = [c for c in work.columns if c not in key and c not in rate_cols]
-    agg: dict[str, str] = dict.fromkeys(meta_cols, "first")
+    agg: dict[str, object] = dict.fromkeys(meta_cols, "first")
     for c in rate_cols:
-        agg[c] = "sum"
+        agg[c] = _sum_min_count
     return work.groupby(key, as_index=False, sort=False).agg(agg)
 
 
@@ -429,9 +433,7 @@ def _parse_fields_shp(path: Path, provinces_path: Path | None = None) -> gpd.Geo
         raise ValueError(f"not a Mexico fields shapefile; columns: {sorted(gdf.columns)}")
 
     gdf = gdf.copy()
-    gdf["_fid"] = gdf[cols["nombre"]].map(
-        lambda v: schema.normalize_key(None if pd.isna(v) else str(v))
-    )
+    gdf["_fid"] = gdf[cols["nombre"]].map(_normalize_mexico_field_id)
     gdf = gdf.loc[gdf["_fid"] != ""]
     has_geom = gdf.geometry.notna() & ~gdf.geometry.is_empty
     with_geom = gdf.loc[has_geom].copy()

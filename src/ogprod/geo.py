@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
+import shapely
 
 from ogprod.schema import GEO_CRS, GEO_SPECS, GeoKind, validate_geo
 
@@ -29,7 +32,26 @@ def _cast_geo_columns(gdf: gpd.GeoDataFrame, kind: GeoKind) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(out[list(spec.columns)], geometry="geometry", crs=out.crs)
 
 
-def _repair_and_reproject(gdf: gpd.GeoDataFrame, crs: str | None) -> gpd.GeoDataFrame:
+def _extract_polygonal(geom: shapely.Geometry) -> shapely.Geometry | None:
+    """Extract only Polygon/MultiPolygon components after make_valid()."""
+    if geom.geom_type in {"Polygon", "MultiPolygon"}:
+        return geom
+    polys = [
+        part
+        for part in shapely.get_parts(geom)
+        if not part.is_empty and part.geom_type in {"Polygon", "MultiPolygon"}
+    ]
+    if not polys:
+        return None
+    merged = shapely.unary_union(polys)
+    return (
+        merged if not merged.is_empty and merged.geom_type in {"Polygon", "MultiPolygon"} else None
+    )
+
+
+def _repair_and_reproject(
+    gdf: gpd.GeoDataFrame, crs: str | None, *, kind: GeoKind | None = None
+) -> gpd.GeoDataFrame:
     """Ensure geometries are in EPSG:4326 and topologically valid."""
     out = gdf.copy()
     if crs is not None and out.crs is None:
@@ -43,7 +65,10 @@ def _repair_and_reproject(gdf: gpd.GeoDataFrame, crs: str | None) -> gpd.GeoData
     if non_null_mask.any():
         invalid_mask = non_null_mask & ~out.geometry.is_valid
         if invalid_mask.any():
-            out.loc[invalid_mask, "geometry"] = out.loc[invalid_mask, "geometry"].make_valid()
+            repaired = out.loc[invalid_mask, "geometry"].make_valid()
+            if kind is GeoKind.FIELDS:
+                repaired = repaired.map(_extract_polygonal)
+            out.loc[invalid_mask, "geometry"] = repaired
     return out
 
 
@@ -76,7 +101,7 @@ def prepare_geo(
 ) -> gpd.GeoDataFrame:
     """Project strictly canonical columns, reproject to EPSG:4326, repair, validate, and sort."""
     spec = GEO_SPECS[kind]
-    cleaned = _repair_and_reproject(gdf, crs)
+    cleaned = _repair_and_reproject(gdf, crs, kind=kind)
     projected = _cast_geo_columns(cleaned, kind)
     validated = validate_geo(projected, kind)
     return _hilbert_sort(validated, spec.id_column)
@@ -92,16 +117,22 @@ def write_geoparquet(
     """Atomically write a Hilbert-sorted, ZSTD-compressed GeoParquet 1.1 file with bbox."""
     prepared = prepare_geo(gdf, kind, crs=crs)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    prepared.to_parquet(
-        tmp,
-        index=False,
-        schema_version="1.1.0",
-        write_covering_bbox=True,
-        compression="zstd",
-        compression_level=6,
-    )
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        prepared.to_parquet(
+            tmp,
+            index=False,
+            schema_version="1.1.0",
+            write_covering_bbox=True,
+            compression="zstd",
+            compression_level=6,
+        )
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
 
 

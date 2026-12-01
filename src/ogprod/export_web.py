@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -229,32 +230,46 @@ class ExportSummary:
     has_tiles: bool
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _unique_temp_path(path: Path, *, suffix: str = ".tmp") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=suffix)
+    os.close(fd)
+    return Path(tmp_name)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = _unique_temp_path(path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     _atomic_write_text(path, text + "\n")
 
 
 def _atomic_write_df_parquet(df: pd.DataFrame, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    table = pa.Table.from_pandas(df, preserve_index=False)
-    pq.write_table(table, tmp, compression="zstd", compression_level=6)
-    tmp.replace(path)
+    tmp = _unique_temp_path(path)
+    try:
+        table = pa.Table.from_pandas(df, preserve_index=False)
+        pq.write_table(table, tmp, compression="zstd", compression_level=6)
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _round_opt(value: Any, digits: int = 2) -> float | None:
-    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+    if value is None or pd.isna(value):
         return None
-    if pd.isna(value):
+    num = float(value)
+    if not math.isfinite(num):
         return None
-    return round(float(value), digits)
+    return round(num, digits)
 
 
 def _str_opt(value: Any) -> str | None:
@@ -359,8 +374,7 @@ def _mask_basin_known_gaps(basin_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _row_to_monthly_point(row: dict[str, Any]) -> dict[str, Any]:
-    period = row["period"]
-    p_str = period.strftime("%Y-%m-%d") if hasattr(period, "strftime") else str(period)[:10]
+    p_str = _date_opt(row["period"]) or ""
     point: dict[str, Any] = {"p": p_str}
     for col in schema.RATE_COLUMNS:
         val = _round_opt(row.get(col), 2)
@@ -479,9 +493,7 @@ def _build_fields_summary(
                 "area_km2": _round_opt(row.get("area_km2"), 2),
                 "first_year": _int_opt(st.get("first_year")),
                 "last_year": _int_opt(st.get("last_year")),
-                "latest_period": latest_p.strftime("%Y-%m-%d")
-                if hasattr(latest_p, "strftime")
-                else None,
+                "latest_period": _date_opt(latest_p),
                 "cum_oil_mmbbl": _round_opt(st.get("cum_oil_mmbbl"), 3),
                 "latest_oil_bpd": _round_opt(st.get("latest_oil_bpd"), 1),
                 "latest_gas_e3m3d": _round_opt(st.get("latest_gas_e3m3d"), 1),
@@ -507,9 +519,7 @@ def _build_fields_summary(
                 "area_km2": None,
                 "first_year": _int_opt(st.get("first_year")),
                 "last_year": _int_opt(st.get("last_year")),
-                "latest_period": latest_p.strftime("%Y-%m-%d")
-                if hasattr(latest_p, "strftime")
-                else None,
+                "latest_period": _date_opt(latest_p),
                 "cum_oil_mmbbl": _round_opt(st.get("cum_oil_mmbbl"), 3),
                 "latest_oil_bpd": _round_opt(st.get("latest_oil_bpd"), 1),
                 "latest_gas_e3m3d": _round_opt(st.get("latest_gas_e3m3d"), 1),
@@ -561,9 +571,7 @@ def _build_facilities_summary(
                 "gas_capacity_e3m3d": gas_cap,
                 "first_year": _int_opt(st.get("first_year")),
                 "last_year": _int_opt(st.get("last_year")),
-                "latest_period": latest_p.strftime("%Y-%m-%d")
-                if hasattr(latest_p, "strftime")
-                else None,
+                "latest_period": _date_opt(latest_p),
                 "latest_oil_bpd": latest_oil,
                 "latest_gas_e3m3d": latest_gas,
                 "oil_utilization": oil_util,
@@ -663,7 +671,9 @@ def _write_geojsonl_layer(
     with dest.open("w", encoding="utf-8") as handle:
         for feat in features:
             row = {**feat, "tippecanoe": {"minzoom": minzoom}} if minzoom > 0 else feat
-            handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+            handle.write(
+                json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
+            )
     return len(features)
 
 
@@ -823,8 +833,7 @@ def _build_pmtiles(
         if not layer_args:
             return False
 
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_pmtiles = out_path.with_name(f"{out_path.name}.tmp.pmtiles")
+        tmp_pmtiles = _unique_temp_path(out_path, suffix=".tmp.pmtiles")
         # --drop-rate=1 disables tippecanoe's default 2.5x/zoom point thinning below
         # maxzoom (which otherwise drops >99% of field labels and facilities at z6-z7);
         # --drop-densest-as-needed still enforces per-tile size limits where dense.
@@ -840,8 +849,12 @@ def _build_pmtiles(
             "--extend-zooms-if-still-dropping",
             *layer_args,
         ]
-        subprocess.run(cmd, check=True)  # noqa: S603
-        tmp_pmtiles.replace(out_path)
+        try:
+            subprocess.run(cmd, check=True)  # noqa: S603
+            tmp_pmtiles.replace(out_path)
+        except Exception:
+            tmp_pmtiles.unlink(missing_ok=True)
+            raise
     return True
 
 

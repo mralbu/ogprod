@@ -332,3 +332,39 @@ def test_mexico_wells_cleans_no_disponible_sentinel(tmp_path: Path) -> None:
     assert wells.loc["EXPL-1", "region"] == "Tabasco"
     assert wells.loc["PROD-1", "field_id"] == "TUPILCO PROFUNDO"
     assert wells.loc["PROD-1", "region"] == "San Luis Potosí"
+
+
+def test_mexico_hyphenated_field_join_zip_member_and_dup_nan(tmp_path: Path) -> None:
+    fields_zip = _write_shp_zip(
+        gpd.GeoDataFrame(
+            {"nombre": ["KU-MALOOB-ZAAP"], "superficie": ["10.0"], "ubicacin": ["Aguas someras"]},
+            geometry=[shapely.box(-92.3, 19.5, -92.1, 19.7)],
+            crs="EPSG:4326",
+        ),
+        tmp_path / "campos_hyphen.zip",
+        "campos_hyphen",
+    )
+    fields = mexico.Mexico().parse_geo(schema.GeoKind.FIELDS, [fields_zip])
+    assert fields["field_id"].iloc[0] == "KU MALOOB ZAAP"
+
+    # ZIP with an unrelated CSV listed before POZOS_COMPILADO.csv must still pick POZOS_COMPILADO.
+    zip_path = tmp_path / "multi.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("00_README.csv", "not,a,sih,file\n1,2,3,4\n")
+        archive.write(DATA_DIR / "mexico_pozos_sample.csv", arcname="POZOS_COMPILADO.csv")
+    from_zip = mexico.Mexico().parse_production(zip_path)
+    assert from_zip.num_rows == 1
+
+    # Duplicate key aggregation must keep all-NaN columns as null rather than turning them into 0.0.
+    dup_csv = (
+        "FECHA,CAMPO_OFICIAL,CAMPO_SIH,UBICACION,PETROLEO_MBD,CONDENSADO_MBD\n"
+        "01/2025,KU-MALOOB-ZAAP,KU-MALOOB-ZAAP,Aguas someras,10.0,\n"
+        "01/2025,KU-MALOOB-ZAAP,KU-MALOOB-ZAAP,Aguas someras,5.0,\n"
+    )
+    dup_path = tmp_path / "dup_campos.csv"
+    dup_path.write_text(dup_csv, encoding="utf-8")
+    dup_tbl = mexico.Mexico().parse_production(dup_path).to_pandas()
+    assert len(dup_tbl) == 1
+    assert dup_tbl.loc[0, "field_id"] == "KU MALOOB ZAAP"
+    assert dup_tbl.loc[0, "oil_prod"] == pytest.approx(15_000.0)
+    assert pd.isna(dup_tbl.loc[0, "condensate_prod"])

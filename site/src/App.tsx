@@ -8,6 +8,7 @@ import {
   loadFacilityMonthlyShard,
   loadFieldMonthlyShard,
   loadInitialBundle,
+  loadSearchIndex,
 } from "./lib/dataClient";
 import { queryWellSeriesFromMirror, resolveWellQueryPlan } from "./lib/duckdbWell";
 import { parseUrlState, serializeUrlState } from "./lib/urlState";
@@ -27,7 +28,9 @@ const PAGEVIEW_DEBOUNCE_MS = 1500;
 
 export function App() {
   const initial = useMemo(() => parseUrlState(window.location.search), []);
-  const [activeSource, setActiveSource] = useState<SourceFilter>(initial.source);
+  const [activeSource, setActiveSource] = useState<SourceFilter>(
+    initial.source ?? (initial.selection.kind !== "overview" ? initial.selection.source : null),
+  );
   const [selection, setSelection] = useState<EntitySelection>(initial.selection);
   const [activeProducts, setActiveProducts] = useState<ChartSeriesKey[]>(initial.products);
   const [unitSystem, setUnitSystem] = useState<UnitSystem>(initial.units);
@@ -113,6 +116,7 @@ export function App() {
       return;
     }
     if (selection.kind === "field") {
+      setSeries([]);
       setLoadingSeries(true);
       void loadFieldMonthlyShard(selection.source)
         .then((shard) => {
@@ -122,6 +126,7 @@ export function App() {
         })
         .catch((err: unknown) => {
           if (cancelled) return;
+          setSeries([]);
           setSeriesError(err instanceof Error ? err.message : String(err));
           setLoadingSeries(false);
         });
@@ -130,6 +135,7 @@ export function App() {
       };
     }
     if (selection.kind === "facility") {
+      setSeries([]);
       setLoadingSeries(true);
       void loadFacilityMonthlyShard(selection.source)
         .then((shard) => {
@@ -139,6 +145,7 @@ export function App() {
         })
         .catch((err: unknown) => {
           if (cancelled) return;
+          setSeries([]);
           setSeriesError(err instanceof Error ? err.message : String(err));
           setLoadingSeries(false);
         });
@@ -148,40 +155,90 @@ export function App() {
     }
     if (selection.kind === "well") {
       const srcMeta = meta.sources.find((s) => s.id === selection.source);
-      const plan = resolveWellQueryPlan({
-        sourceEntityType: srcMeta?.entity_type,
-        firstYear: selection.firstYear,
-        lastYear: selection.lastYear,
-      });
-      if (!plan.canQuery) {
+      if (srcMeta?.entity_type && srcMeta.entity_type !== "well") {
         setSeries([]);
-        setWellNoSeriesReason(plan.reason);
+        setWellNoSeriesReason("field_level_source");
         setLoadingSeries(false);
         return;
       }
-      setLoadingSeries(true);
-      void queryWellSeriesFromMirror({
-        mirrorBaseUrl: meta.mirror.base_url,
-        source: selection.source,
-        wellId: selection.id,
-        firstYear: plan.firstYear,
-        lastYear: plan.lastYear,
-        availableYears: srcMeta?.years,
-      })
-        .then((res) => {
-          if (cancelled) return;
-          setSeries(res.rows);
-          setWellPartitionsQueried(res.partitionsQueried);
-          if (res.rows.length === 0) {
-            setWellNoSeriesReason("no_well_history");
-          }
-          setLoadingSeries(false);
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return;
-          setSeriesError(err instanceof Error ? err.message : String(err));
-          setLoadingSeries(false);
+
+      const runWellQuery = (firstYear?: number, lastYear?: number) => {
+        const plan = resolveWellQueryPlan({
+          sourceEntityType: srcMeta?.entity_type,
+          firstYear,
+          lastYear,
         });
+        if (!plan.canQuery) {
+          setSeries([]);
+          setWellNoSeriesReason(plan.reason);
+          setLoadingSeries(false);
+          return;
+        }
+        void queryWellSeriesFromMirror({
+          mirrorBaseUrl: meta.mirror.base_url,
+          source: selection.source,
+          wellId: selection.id,
+          firstYear: plan.firstYear,
+          lastYear: plan.lastYear,
+          availableYears: srcMeta?.years,
+        })
+          .then((res) => {
+            if (cancelled) return;
+            setSeries(res.rows);
+            setWellPartitionsQueried(res.partitionsQueried);
+            if (res.rows.length === 0) {
+              setWellNoSeriesReason("no_well_history");
+            }
+            setLoadingSeries(false);
+          })
+          .catch((err: unknown) => {
+            if (cancelled) return;
+            setSeries([]);
+            setSeriesError(err instanceof Error ? err.message : String(err));
+            setLoadingSeries(false);
+          });
+      };
+
+      setSeries([]);
+      setLoadingSeries(true);
+
+      // Deep links (?entity=well:<source>/<id>) lack fy/ly/coords until hydrated from search/index.json.
+      if (selection.firstYear === undefined || selection.lastYear === undefined) {
+        void loadSearchIndex()
+          .then((entries) => {
+            if (cancelled) return;
+            const hit = entries.find(
+              (e) => e.t === "well" && e.s === selection.source && e.id === selection.id,
+            );
+            if (hit && hit.fy !== undefined && hit.ly !== undefined) {
+              setSelection({
+                kind: "well",
+                source: selection.source,
+                id: selection.id,
+                name: selection.name ?? hit.n,
+                fieldName: selection.fieldName ?? hit.f,
+                basin: selection.basin ?? hit.b,
+                firstYear: hit.fy,
+                lastYear: hit.ly,
+                lon: selection.lon ?? hit.lon,
+                lat: selection.lat ?? hit.lat,
+              });
+              return;
+            }
+            runWellQuery(hit?.fy, hit?.ly);
+          })
+          .catch((err: unknown) => {
+            if (cancelled) return;
+            setSeries([]);
+            setSeriesError(err instanceof Error ? err.message : String(err));
+            setLoadingSeries(false);
+          });
+        return () => {
+          cancelled = true;
+        };
+      }
+
+      runWellQuery(selection.firstYear, selection.lastYear);
       return () => {
         cancelled = true;
       };

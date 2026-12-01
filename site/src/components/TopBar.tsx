@@ -47,10 +47,16 @@ export function TopBar({
   const ensureIndex = () => {
     if (index !== null || loadingIndex) return;
     setLoadingIndex(true);
-    void loadSearchIndex().then((entries) => {
-      setIndex(entries);
-      setLoadingIndex(false);
-    });
+    void loadSearchIndex()
+      .then((entries) => {
+        setIndex(entries);
+      })
+      .catch(() => {
+        // Leave index null so next focus retries cleanly after transient errors.
+      })
+      .finally(() => {
+        setLoadingIndex(false);
+      });
   };
 
   useEffect(() => {

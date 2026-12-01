@@ -306,20 +306,20 @@ def _parse_ogora_production(raw: base.RawFile) -> pa.Table:
     gas_mcf = pd.to_numeric(df["MON_G_PROD_VOL"].str.strip(), errors="coerce").fillna(0.0)
     water_bbl = pd.to_numeric(df["MON_WTR_PROD_VOL"].str.strip(), errors="coerce").fillna(0.0)
 
-    keep = (oil_bbl > 0) | (gas_mcf > 0) | (water_bbl > 0)
-    if not keep.any():
+    non_zero = (oil_bbl != 0) | (gas_mcf != 0) | (water_bbl != 0)
+    if not non_zero.any():
         return schema.empty_production()
 
     work = pd.DataFrame(
         {
-            "entity_id": df.loc[keep, "API_WELL_NUMBER"].values,
-            "field_code": df.loc[keep, "FIELD_NAME_CODE"].values,
-            "period_ym": df.loc[keep, "PRODUCTION_DATE"].values,
-            "operator": df.loc[keep, "SORT_NAME"].values,
-            "area_block": df.loc[keep, "AREA_BLOCK"].values,
-            "oil_bbl": oil_bbl.loc[keep].to_numpy(dtype=np.float64),
-            "gas_mcf": gas_mcf.loc[keep].to_numpy(dtype=np.float64),
-            "water_bbl": water_bbl.loc[keep].to_numpy(dtype=np.float64),
+            "entity_id": df.loc[non_zero, "API_WELL_NUMBER"].values,
+            "field_code": df.loc[non_zero, "FIELD_NAME_CODE"].values,
+            "period_ym": df.loc[non_zero, "PRODUCTION_DATE"].values,
+            "operator": df.loc[non_zero, "SORT_NAME"].values,
+            "area_block": df.loc[non_zero, "AREA_BLOCK"].values,
+            "oil_bbl": oil_bbl.loc[non_zero].to_numpy(dtype=np.float64),
+            "gas_mcf": gas_mcf.loc[non_zero].to_numpy(dtype=np.float64),
+            "water_bbl": water_bbl.loc[non_zero].to_numpy(dtype=np.float64),
         }
     )
     work["field_id"] = work["field_code"].map(schema.normalize_key)
@@ -332,6 +332,10 @@ def _parse_ogora_production(raw: base.RawFile) -> pa.Table:
         gas_mcf=("gas_mcf", "sum"),
         water_bbl=("water_bbl", "sum"),
     )
+    keep = (grouped["oil_bbl"] > 0) | (grouped["gas_mcf"] > 0) | (grouped["water_bbl"] > 0)
+    grouped = grouped.loc[keep].reset_index(drop=True)
+    if grouped.empty:
+        return schema.empty_production()
 
     periods = pd.to_datetime(grouped["period_ym"] + "01", format="%Y%m%d", errors="coerce")
     days = periods.dt.days_in_month.astype("float64")
@@ -596,7 +600,11 @@ def _parse_facilities(paths: list[Path]) -> gpd.GeoDataFrame:
         if col in df.columns:
             df[col] = df[col].str.strip()
 
-    facility_id = df["COMPLEX_ID_NUM"] + "-" + df["STRUCTURE_NUMBER"]
+    has_id = (df["COMPLEX_ID_NUM"] != "") | (df["STRUCTURE_NUMBER"] != "")
+    df = df.loc[has_id].copy()
+    if df.empty:
+        return schema.empty_geo(schema.GeoKind.FACILITIES)
+    facility_id = (df["COMPLEX_ID_NUM"] + "-" + df["STRUCTURE_NUMBER"]).str.strip("-")
     df = df.assign(_fid=facility_id).drop_duplicates(subset=["_fid"], keep="first")
 
     names = [

@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
+import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -81,14 +82,25 @@ def mirror_base_url(mirror: str | None = None, *, revision: str = "main") -> str
     return f"{_HF_DATASETS_BASE}/{parts[0]}/{parts[1]}/resolve/{revision}"
 
 
-def validate_rel_path(rel_path: str, *, store_root: Path | None = None) -> PurePosixPath:
+def validate_rel_path(
+    rel_path: str,
+    *,
+    store_root: Path | None = None,
+    allow_manifest: bool = True,
+) -> PurePosixPath:
     """Validate that a manifest-supplied relative path cannot traverse outside the store."""
     if not rel_path or "\\" in rel_path or "\x00" in rel_path:
         raise MirrorError(f"unsafe mirror path: {rel_path!r}")
-    posix = PurePosixPath(rel_path)
-    if posix.is_absolute() or any(part in {"", ".", ".."} for part in posix.parts):
+    raw_parts = rel_path.split("/")
+    if any(part in {"", ".", ".."} for part in raw_parts):
         raise MirrorError(f"path traversal rejected in mirror path: {rel_path!r}")
-    if posix.parts[0] not in _ALLOWED_ROOT_DIRS and rel_path != "manifest.json":
+    posix = PurePosixPath(rel_path)
+    if posix.is_absolute():
+        raise MirrorError(f"path traversal rejected in mirror path: {rel_path!r}")
+    if rel_path == "manifest.json":
+        if not allow_manifest:
+            raise MirrorError(f"unexpected mirror path prefix: {rel_path!r}")
+    elif posix.parts[0] not in _ALLOWED_ROOT_DIRS or len(posix.parts) < 2:
         raise MirrorError(f"unexpected mirror path prefix: {rel_path!r}")
     if store_root is not None:
         resolved_root = store_root.resolve()
@@ -185,11 +197,13 @@ def download_verified(
     expected_bytes: int,
     expected_sha256: str,
 ) -> None:
-    """Stream ``url`` to ``dest.tmp``, verify size & SHA-256, and atomically replace ``dest``."""
+    """Stream ``url`` atomically via a unique temp file with size & SHA-256 verification."""
     if expected_bytes < 0 or not expected_sha256:
         raise MirrorError(f"invalid mirror entry checksum metadata for {dest.name}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f"{dest.name}.tmp")
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(tmp_name)
     digest = hashlib.sha256()
     size = 0
     try:
@@ -197,9 +211,14 @@ def download_verified(
             resp.raise_for_status()
             with tmp.open("wb") as sink:
                 for chunk in resp.iter_bytes():
+                    size += len(chunk)
+                    if size > expected_bytes:
+                        raise MirrorError(
+                            f"byte size exceeded for {url}: expected {expected_bytes}, "
+                            f"received >{expected_bytes}"
+                        )
                     sink.write(chunk)
                     digest.update(chunk)
-                    size += len(chunk)
         _verify_digest(url, size, digest.hexdigest(), expected_bytes, expected_sha256)
         tmp.replace(dest)
     except Exception:
@@ -242,16 +261,45 @@ def _select_production_entries(
     return [(y, available[y]) for y in years]
 
 
+def _check_entry_source_scope(
+    rel: PurePosixPath,
+    *,
+    expected_source: str,
+    expected_kind: str | None = None,
+) -> None:
+    parts = rel.parts
+    if expected_kind is None:
+        if len(parts) < 3 or parts[0] != "production" or parts[1] != f"source={expected_source}":
+            raise MirrorError(
+                f"production mirror path {rel.as_posix()!r} does not match "
+                f"source {expected_source!r}"
+            )
+    else:
+        if (
+            len(parts) != 3
+            or parts[0] != "geo"
+            or parts[1] != expected_kind
+            or parts[2] != f"{expected_source}.parquet"
+        ):
+            raise MirrorError(
+                f"geo mirror path {rel.as_posix()!r} does not match "
+                f"({expected_source!r}, {expected_kind!r})"
+            )
+
+
 def _sync_entry(
     http: httpx2.Client,
     entry: dict[str, Any],
     store_root: Path,
     *,
+    source: str,
     mirror: str,
     revision: str,
     refresh: bool,
+    geo_kind: str | None = None,
 ) -> tuple[Path, bool]:
-    rel = validate_rel_path(str(entry["path"]), store_root=store_root)
+    rel = validate_rel_path(str(entry["path"]), store_root=store_root, allow_manifest=False)
+    _check_entry_source_scope(rel, expected_source=source, expected_kind=geo_kind)
     dest = store_root / rel
     expected_bytes = int(entry["bytes"])
     expected_sha = str(entry["sha256"])
@@ -273,6 +321,7 @@ def _sync_geo_entries(
     geo_map: dict[str, Any],
     store_root: Path,
     *,
+    source: str,
     mirror: str,
     revision: str,
     refresh: bool,
@@ -288,9 +337,11 @@ def _sync_geo_entries(
             http,
             entry,
             store_root,
+            source=source,
             mirror=mirror,
             revision=revision,
             refresh=refresh,
+            geo_kind=kind_name,
         )
         if did_download:
             downloaded += 1
@@ -337,6 +388,7 @@ def sync_source(
                 http,
                 entry,
                 store_root,
+                source=source,
                 mirror=resolved,
                 revision=revision,
                 refresh=refresh,
@@ -354,6 +406,7 @@ def sync_source(
                 http,
                 src_meta.get("geo", {}),
                 store_root,
+                source=source,
                 mirror=resolved,
                 revision=revision,
                 refresh=refresh,

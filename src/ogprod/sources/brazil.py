@@ -287,17 +287,28 @@ def _norm_header(name: str) -> str:
     return re.sub(r"\s+", " ", ascii_text).strip().lower()
 
 
+_BR_THOUSANDS_INT_RE = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+$")
+
+
+def _clean_br_number_str(val: object) -> str | None:
+    if val is None or pd.isna(val):
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    if "," in s:
+        return s.replace(".", "").replace(",", ".")
+    if _BR_THOUSANDS_INT_RE.match(s):
+        return s.replace(".", "")
+    return s
+
+
 def parse_br_number(series: pd.Series) -> pd.Series:
-    """Parse Brazilian-formatted numbers (dot thousands, comma decimal) to float64."""
+    """Parse Brazilian (dot thousands, comma decimal) or ISO decimal strings to float64."""
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce")
-    text = (
-        series.astype("string")
-        .str.strip()
-        .str.replace(".", "", regex=False)
-        .str.replace(",", ".", regex=False)
-    )
-    return pd.to_numeric(text, errors="coerce")
+    cleaned = series.map(_clean_br_number_str)
+    return pd.to_numeric(cleaned, errors="coerce")
 
 
 def parse_dms_coord(value: str | float | None) -> float | None:

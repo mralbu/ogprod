@@ -182,7 +182,7 @@ GEO_SPECS: dict[GeoKind, GeoTableSpec] = {
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
-def normalize_key(value: str | None) -> str:
+def normalize_key(value: object) -> str:
     """Normalize a free-text identifier into an ASCII uppercase join key.
 
     Strips accents, collapses whitespace, and uppercases so names like
@@ -190,6 +190,12 @@ def normalize_key(value: str | None) -> str:
     """
     if value is None:
         return ""
+    if not isinstance(value, str):
+        try:
+            if bool(pd.isna(value)):
+                return ""
+        except TypeError, ValueError:
+            pass
     text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
     return _WHITESPACE_RE.sub(" ", text).strip().upper()
 

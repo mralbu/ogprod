@@ -334,3 +334,31 @@ def test_end_to_end_ingest_audit_and_export_web(tmp_path: Path) -> None:
     assert exported.sources == ("us-gom",)
     assert (web_out / "meta.json").exists()
     assert (web_out / "rollups" / "country_monthly.parquet").exists()
+
+
+def test_us_gom_negative_completion_offsets_and_drops_blank_facility_ids(tmp_path: Path) -> None:
+    import io
+    import zipfile
+
+    ogora_csv = (
+        '"G0001","A","202501","10","31","1000","0","0","177154000100","30","1","P",'
+        '"MC 778","0","OP1","0","0","0","MC778"\n'
+        '"G0001","B","202501","10","31","-400","0","0","177154000100","30","1","P",'
+        '"MC 778","0","OP1","0","0","0","MC778"\n'
+    )
+    conn = sources.get("us-gom")
+    tbl = conn.parse_production(io.BytesIO(ogora_csv.encode("latin1"))).to_pandas()
+    assert len(tbl) == 1
+    assert tbl.loc[0, "oil_prod"] == pytest.approx(600.0 / 31.0, rel=1e-4)
+
+    plat_csv = (
+        "COMPLEX_ID_NUM,STRUCTURE_NUMBER,AREA_CODE,BLOCK_NUMBER,STRUCTURE_NAME,STRUC_TYPE_CODE,"
+        "FIELD_NAME_CODE,BUS_ASC_NAME,INSTALL_DATE,REMOVAL_DATE,WATER_DEPTH,LATITUDE,LONGITUDE\n"
+        ",,,,BLANK,FIXED,MC778,OP1,01/01/2010,,1000,28.1,-88.5\n"
+        "200,1,MC,778,THUNDER HORSE,SEMI,MC778,BP,01/01/2008,,6000,28.19,-88.49\n"
+    )
+    zip_path = tmp_path / "platstruc.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr("mv_platstruc_structures.txt", plat_csv)
+    facs = conn.parse_geo(schema.GeoKind.FACILITIES, [zip_path])
+    assert list(facs["facility_id"]) == ["200-1"]

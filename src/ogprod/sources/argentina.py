@@ -663,7 +663,10 @@ def _parse_wells_geo(paths: list[Path]) -> gpd.GeoDataFrame:
         else pd.Series([pd.NA] * n, dtype="string")
     ).fillna(well_ids)
 
-    geoms = _clean_point_geometries(gdf.geometry)
+    raw_geoms = gdf.geometry
+    if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
+        raw_geoms = raw_geoms.to_crs(schema.GEO_CRS)
+    geoms = _clean_point_geometries(raw_geoms)
     out = gpd.GeoDataFrame(
         {
             "source": "argentina",
@@ -681,7 +684,7 @@ def _parse_wells_geo(paths: list[Path]) -> gpd.GeoDataFrame:
             "completion_date": _parse_iso_date(gdf[comp_col] if comp_col else None, n),
         },
         geometry=geoms,
-        crs=gdf.crs or schema.GEO_CRS,
+        crs=schema.GEO_CRS,
     )
     deduped = gpd.GeoDataFrame(
         out.drop_duplicates(subset=["well_id"], keep="last"),

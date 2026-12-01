@@ -786,3 +786,20 @@ def test_brazil_geo_reconciles_eco_annexations_wells_and_facilities(tmp_path: Pa
     facs = brazil.Brazil().parse_geo(schema.GeoKind.FACILITIES, [lpo_csv]).set_index("facility_id")
     assert facs.loc["PETROBRAS 78", "fields"] == "BÚZIOS / TAMBUATÁ"
     assert facs.loc["PETROBRAS 66", "fields"] == "SUL DE TUPI / TUPI"
+
+
+@given(
+    whole=st.integers(min_value=0, max_value=999_999),
+    frac=st.integers(min_value=0, max_value=99),
+)
+def test_parse_br_number_handles_brazilian_and_iso_decimals(whole: int, frac: int) -> None:
+    import pandas as pd
+
+    expected = whole + frac / 100.0
+    br_str = f"{whole:,}".replace(",", ".") + f",{frac:02d}"
+    iso_str = f"{whole}.{frac:02d}"
+    parsed = brazil.parse_br_number(pd.Series([br_str, iso_str, f"{whole}.0", "1.900"]))
+    assert parsed.iloc[0] == pytest.approx(expected)
+    assert parsed.iloc[1] == pytest.approx(expected)
+    assert parsed.iloc[2] == pytest.approx(float(whole))
+    assert parsed.iloc[3] == pytest.approx(1900.0)

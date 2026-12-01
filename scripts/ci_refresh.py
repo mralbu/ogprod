@@ -73,6 +73,43 @@ def _log_source_audit(db: store.Store, source: str) -> None:
         )
 
 
+def _publish_with_sanity_isolation(
+    publisher: Any,
+    *,
+    data_dir: Path,
+    repo_id: str | None,
+    succeeded: list[str],
+    failed: dict[str, str],
+    dry_run: bool,
+    force: bool,
+    prune_legacy: bool,
+    update_card: bool,
+    tag: str | None,
+) -> publish_mirror.PublishResult | None:
+    while succeeded:
+        try:
+            return publisher(
+                data_dir=data_dir,
+                repo_id=repo_id,
+                selected_sources=list(succeeded),
+                dry_run=dry_run,
+                force=force,
+                prune_legacy=prune_legacy,
+                update_card=update_card,
+                tag=tag,
+            )
+        except publish_mirror.SanityGateError as err:
+            bad = [s for s in err.failed_sources if s in succeeded]
+            if not bad:
+                bad = list(succeeded)
+            for src in bad:
+                succeeded.remove(src)
+                failed[src] = f"{type(err).__name__}: {err}"
+                print(f"[error] {src} failed sanity gate: {err}", file=sys.stderr)
+    _emit_output("changed", "false")
+    return None
+
+
 def run_refresh(
     selected_sources: list[str],
     *,
@@ -114,20 +151,18 @@ def run_refresh(
             failed[src] = f"{type(err).__name__}: {err}"
             print(f"[error] {src} failed: {failed[src]}", file=sys.stderr)
 
-    pub_result: publish_mirror.PublishResult | None = None
-    if succeeded:
-        pub_result = publisher(
-            data_dir=target_db.root,
-            repo_id=repo_id,
-            selected_sources=succeeded,
-            dry_run=dry_run,
-            force=force,
-            prune_legacy=prune_legacy,
-            update_card=update_card,
-            tag=tag,
-        )
-    else:
-        _emit_output("changed", "false")
+    pub_result = _publish_with_sanity_isolation(
+        publisher,
+        data_dir=target_db.root,
+        repo_id=repo_id,
+        succeeded=succeeded,
+        failed=failed,
+        dry_run=dry_run,
+        force=force,
+        prune_legacy=prune_legacy,
+        update_card=update_card,
+        tag=tag,
+    )
 
     _emit_output("succeeded", ",".join(succeeded))
     _emit_output("failed", ",".join(sorted(failed)))

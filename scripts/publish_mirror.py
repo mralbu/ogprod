@@ -316,6 +316,10 @@ endorse this dataset or any derivative product.
 class SanityGateError(RuntimeError):
     """Raised when one or more sanity-gate checks fail before publishing."""
 
+    def __init__(self, message: str, *, failed_sources: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.failed_sources = failed_sources
+
 
 @dataclass(frozen=True)
 class PublishPlan:
@@ -501,8 +505,12 @@ def plan_publish_operations(
     baseline = None if prune_legacy else remote_manifest
     violations = mirror.check_sanity_gate(local_sources, baseline)
     if violations and not force:
+        bad_sources = tuple(sorted({v.split("/", 1)[0] for v in violations if "/" in v}))
         details = "\n  - ".join(violations)
-        raise SanityGateError(f"sanity gate failed (pass --force to override):\n  - {details}")
+        raise SanityGateError(
+            f"sanity gate failed (pass --force to override):\n  - {details}",
+            failed_sources=bad_sources,
+        )
 
     remote_entries = _remote_entry_map(baseline)
     uploads, skipped = _diff_local_uploads(store_root, local_sources, remote_entries)

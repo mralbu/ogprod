@@ -77,7 +77,7 @@ export function buildWellQuerySql(urls: readonly string[], wellId: string): stri
            SUM(CAST(gas_inj AS DOUBLE)) AS gas_inj,
            SUM(CAST(co2_inj AS DOUBLE)) AS co2_inj
     FROM read_parquet([${listSql}])
-    WHERE entity_id = ${idSql}
+    WHERE entity_type = 'well' AND entity_id = ${idSql}
     GROUP BY period
     ORDER BY period
   `.trim();
@@ -98,48 +98,64 @@ async function getDuckDb(): Promise<DuckDbHandle> {
     const duckdb = await import("@duckdb/duckdb-wasm");
     const bundles = duckdb.getJsDelivrBundles();
     const bundle = await duckdb.selectBundle(bundles);
+    if (!bundle.mainWorker) {
+      throw new Error("DuckDB-WASM bundle is missing a mainWorker URL");
+    }
     const workerUrl = URL.createObjectURL(
-      new Blob([`importScripts("${bundle.mainWorker}");`], { type: "text/javascript" }),
+      new Blob([`importScripts(${JSON.stringify(bundle.mainWorker)});`], {
+        type: "text/javascript",
+      }),
     );
-    const worker = new Worker(workerUrl);
-    const logger = new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING);
-    const db = new duckdb.AsyncDuckDB(logger, worker);
-    await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
-    URL.revokeObjectURL(workerUrl);
-    const conn = await db.connect();
+    let worker: Worker | null = null;
+    try {
+      worker = new Worker(workerUrl);
+      const logger = new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING);
+      const db = new duckdb.AsyncDuckDB(logger, worker);
+      await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+      const conn = await db.connect();
 
-    return {
-      async query(sql: string): Promise<MonthlyPoint[]> {
-        const result = await conn.query(sql);
-        const rows: MonthlyPoint[] = [];
-        for (const raw of result.toArray()) {
-          const obj = raw.toJSON() as Record<string, unknown>;
-          const point: MonthlyPoint = { p: String(obj.p ?? "") };
-          for (const col of [
-            "oil_prod",
-            "condensate_prod",
-            "ngl_prod",
-            "gas_prod",
-            "water_prod",
-            "water_inj",
-            "gas_inj",
-            "co2_inj",
-          ] as const) {
-            const v = obj[col];
-            if (typeof v === "number" && Number.isFinite(v)) {
-              point[col] = v;
+      return {
+        async query(sql: string): Promise<MonthlyPoint[]> {
+          const result = await conn.query(sql);
+          const rows: MonthlyPoint[] = [];
+          for (const raw of result.toArray()) {
+            const obj = raw.toJSON() as Record<string, unknown>;
+            const point: MonthlyPoint = { p: String(obj.p ?? "") };
+            for (const col of [
+              "oil_prod",
+              "condensate_prod",
+              "ngl_prod",
+              "gas_prod",
+              "water_prod",
+              "water_inj",
+              "gas_inj",
+              "co2_inj",
+            ] as const) {
+              const v = obj[col];
+              if (typeof v === "number" && Number.isFinite(v)) {
+                point[col] = v;
+              }
             }
+            rows.push(point);
           }
-          rows.push(point);
-        }
-        return rows;
-      },
-    };
-  })();
+          return rows;
+        },
+      };
+    } catch (err) {
+      worker?.terminate();
+      throw err;
+    } finally {
+      URL.revokeObjectURL(workerUrl);
+    }
+  })().catch((err: unknown) => {
+    duckdbPromise = null;
+    throw err;
+  });
   return duckdbPromise;
 }
 
 const wellSeriesCache = new Map<string, MonthlyPoint[]>();
+const inFlightWellQueries = new Map<string, Promise<MonthlyPoint[]>>();
 
 export async function queryWellSeriesFromMirror(params: {
   mirrorBaseUrl: string;
@@ -164,9 +180,19 @@ export async function queryWellSeriesFromMirror(params: {
   if (cached) {
     return { rows: cached, partitionsQueried: urls.length };
   }
-  const db = await getDuckDb();
-  const sql = buildWellQuerySql(urls, params.wellId);
-  const rows = await db.query(sql);
-  wellSeriesCache.set(cacheKey, rows);
+  let pending = inFlightWellQueries.get(cacheKey);
+  if (!pending) {
+    pending = (async () => {
+      const db = await getDuckDb();
+      const sql = buildWellQuerySql(urls, params.wellId);
+      const rows = await db.query(sql);
+      wellSeriesCache.set(cacheKey, rows);
+      return rows;
+    })().finally(() => {
+      inFlightWellQueries.delete(cacheKey);
+    });
+    inFlightWellQueries.set(cacheKey, pending);
+  }
+  const rows = await pending;
   return { rows, partitionsQueried: urls.length };
 }

@@ -58,12 +58,29 @@ def _manifest_path(root: Path) -> Path:
     return store_dir(root) / "manifest.json"
 
 
+def _validate_source_segment(source: str) -> str:
+    if not source or source in {".", ".."} or any(ch in source for ch in ("/", "\\", "\x00")):
+        raise ValueError(f"invalid source name for store path: {source!r}")
+    return source
+
+
+def _unique_temp_path(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    return Path(tmp_name)
+
+
 def _partition_path(root: Path, source: str, year: int) -> Path:
-    return store_dir(root) / "production" / f"source={source}" / f"year={year}" / "data.parquet"
+    safe_source = _validate_source_segment(source)
+    return (
+        store_dir(root) / "production" / f"source={safe_source}" / f"year={year}" / "data.parquet"
+    )
 
 
 def _geo_path(root: Path, kind: schema.GeoKind, source: str) -> Path:
-    return store_dir(root) / "geo" / kind.value / f"{source}.parquet"
+    safe_source = _validate_source_segment(source)
+    return store_dir(root) / "geo" / kind.value / f"{safe_source}.parquet"
 
 
 def load_manifest(root: str | Path | None = None) -> dict[str, Any]:
@@ -81,26 +98,32 @@ def load_manifest(root: str | Path | None = None) -> dict[str, Any]:
 def save_manifest(manifest: dict[str, Any], root: str | Path | None = None) -> Path:
     """Atomically write ``store/manifest.json``."""
     path = _manifest_path(resolve_root(root))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    tmp = _unique_temp_path(path)
+    try:
+        tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
 
 
 def _atomic_write_parquet(table: pa.Table, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    pq.write_table(
-        table,
-        tmp,
-        row_group_size=_PARQUET_ROW_GROUP_SIZE,
-        compression="zstd",
-        compression_level=6,
-        use_dictionary=True,
-        write_statistics=True,
-    )
-    tmp.replace(path)
+    tmp = _unique_temp_path(path)
+    try:
+        pq.write_table(
+            table,
+            tmp,
+            row_group_size=_PARQUET_ROW_GROUP_SIZE,
+            compression="zstd",
+            compression_level=6,
+            use_dictionary=True,
+            write_statistics=True,
+        )
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _merge_partition(existing: pa.Table, incoming: pa.Table) -> pa.Table:
@@ -216,8 +239,12 @@ def write_geo(
     written: list[Path] = []
     if len(gdf) == 0:
         return written
-    for src, group in gdf.groupby("source", sort=True):
-        path = _geo_path(base_root, kind, str(src))
+    if "source" not in gdf.columns:
+        raise schema.SchemaError(f"missing {kind.value} column: 'source'")
+    if gdf["source"].isna().any() or (gdf["source"].astype("string").str.strip() == "").any():
+        raise schema.SchemaError(f"{kind.value}: 'source' must not be null or empty")
+    for src, group in gdf.groupby("source", sort=True, dropna=False):
+        path = _geo_path(base_root, kind, str(src).strip())
         sub = gpd.GeoDataFrame(group, geometry="geometry", crs=gdf.crs)
         geo.write_geoparquet(sub, path, kind, crs=crs)
         written.append(path)
@@ -233,7 +260,8 @@ def load_geo(
     """Load one geospatial table (``fields``, ``facilities``, or ``wells``)."""
     folder = store_dir(root) / "geo" / kind.value
     if source is not None:
-        files = [folder / f"{source}.parquet"]
+        safe_source = _validate_source_segment(source)
+        files = [folder / f"{safe_source}.parquet"]
     elif folder.exists():
         files = sorted(folder.glob("*.parquet"))
     else:
@@ -252,7 +280,9 @@ def _source_dirs(prod_dir: Path, source: str | Iterable[str] | None) -> list[Pat
     names = _normalize_filter_values(source)
     if names is None:
         return sorted(prod_dir.glob("source=*"))
-    return [prod_dir / f"source={s}" for s in sorted(dict.fromkeys(names))]
+    return [
+        prod_dir / f"source={_validate_source_segment(s)}" for s in sorted(dict.fromkeys(names))
+    ]
 
 
 def _production_files(
@@ -281,7 +311,11 @@ def _production_files(
 
 
 def _parse_date(value: str | date | None) -> date | None:
-    if value is None or isinstance(value, date):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
         return value
     text = value.strip()
     if len(text) == 7 and text[4] == "-":
@@ -394,6 +428,19 @@ class IngestSummary:
     production_rows: int
     partitions: tuple[Path, ...]
     geo_counts: dict[str, int]
+
+
+def _safe_remote_dest(work_dir: Path, remote_key: str) -> Path:
+    if not remote_key or "\\" in remote_key or "\x00" in remote_key:
+        raise ValueError(f"unsafe remote file key: {remote_key!r}")
+    key_path = Path(remote_key)
+    if key_path.is_absolute() or any(part in {"", ".", ".."} for part in key_path.parts):
+        raise ValueError(f"unsafe remote file key: {remote_key!r}")
+    root_resolved = work_dir.resolve()
+    dest = (root_resolved / key_path).resolve()
+    if not dest.is_relative_to(root_resolved):
+        raise ValueError(f"remote file key escapes work directory: {remote_key!r}")
+    return work_dir / key_path
 
 
 def _should_skip_remote(
@@ -644,7 +691,7 @@ class Store:
             if _should_skip_remote(remote, recorded, refresh=refresh, current_year=current_year):
                 skipped += 1
                 continue
-            dest = work_dir / remote.key
+            dest = _safe_remote_dest(work_dir, remote.key)
             dl = connector.fetch_production(remote, dest, client=http)
             table = connector.parse_production(dl.path)
             batch.append(table)

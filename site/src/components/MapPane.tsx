@@ -197,6 +197,31 @@ export function MapPane({
         Boolean(map.getLayer(id)),
       );
 
+    const buildPopupDom = (
+      title: string,
+      subtitle: string,
+      metric?: string,
+    ): HTMLDivElement => {
+      const root = document.createElement("div");
+      const heading = document.createElement("div");
+      heading.className = "font-semibold text-slate-900";
+      heading.textContent = title;
+      root.appendChild(heading);
+
+      const sub = document.createElement("div");
+      sub.className = "text-[11px] text-slate-500";
+      sub.textContent = subtitle;
+      root.appendChild(sub);
+
+      if (metric) {
+        const line = document.createElement("div");
+        line.className = "font-tabular mt-1 text-[11px]";
+        line.textContent = metric;
+        root.appendChild(line);
+      }
+      return root;
+    };
+
     map.on("mousemove", (e) => {
       const interactiveLayers = getInteractiveLayers();
       if (!interactiveLayers.length) return;
@@ -211,23 +236,45 @@ export function MapPane({
       const props = top.properties ?? {};
       const layerId = top.layer.id;
       const country = formatCountryName(String(props.source ?? ""), sourcesRef.current);
-      let html = "";
+      let node: HTMLDivElement;
       if (layerId === "wells-circle") {
-        html = `<div class="font-semibold text-slate-900">${props.well_name ?? props.well_id}</div>
-          <div class="text-[11px] text-slate-500">Well · ${country}${props.field_name ? ` · ${props.field_name}` : ""}</div>
-          ${props.latest_oil_bpd ? `<div class="font-tabular mt-1 text-[11px]">Latest Oil: ${formatCompactNumber(Number(props.latest_oil_bpd))} bbl/d</div>` : ""}`;
+        const title = String(props.well_name ?? props.well_id ?? "");
+        const subtitle = `Well · ${country}${props.field_name ? ` · ${String(props.field_name)}` : ""}`;
+        const metric =
+          props.latest_oil_bpd != null && Number.isFinite(Number(props.latest_oil_bpd))
+            ? `Latest Oil: ${formatCompactNumber(Number(props.latest_oil_bpd))} bbl/d`
+            : undefined;
+        node = buildPopupDom(title, subtitle, metric);
       } else if (layerId === "facilities-symbol") {
-        html = `<div class="font-semibold text-slate-900">${props.facility_name ?? props.facility_id}</div>
-          <div class="text-[11px] text-slate-500">${props.facility_type ?? "Facility"} · ${country}</div>
-          ${props.oil_capacity_bpd ? `<div class="font-tabular mt-1 text-[11px]">Cap: ${formatCompactNumber(Number(props.oil_capacity_bpd))} bbl/d${props.oil_utilization ? ` · Util: ${formatPercent(Number(props.oil_utilization))}` : ""}</div>` : ""}`;
+        const title = String(props.facility_name ?? props.facility_id ?? "");
+        const subtitle = `${String(props.facility_type ?? "Facility")} · ${country}`;
+        let metric: string | undefined;
+        if (props.oil_capacity_bpd != null && Number.isFinite(Number(props.oil_capacity_bpd))) {
+          const utilText =
+            props.oil_utilization != null && Number.isFinite(Number(props.oil_utilization))
+              ? ` · Util: ${formatPercent(Number(props.oil_utilization))}`
+              : "";
+          metric = `Cap: ${formatCompactNumber(Number(props.oil_capacity_bpd))} bbl/d${utilText}`;
+        }
+        node = buildPopupDom(title, subtitle, metric);
       } else {
         const area = props.basin ?? props.region;
-        html = `<div class="font-semibold text-slate-900">${props.field_name ?? props.field_id}</div>
-          <div class="text-[11px] text-slate-500">Field · ${country}${area ? ` · ${area}` : ""}</div>
-          ${props.latest_oil_bpd ? `<div class="font-tabular mt-1 text-[11px]">Latest Oil: ${formatCompactNumber(Number(props.latest_oil_bpd))} bbl/d</div>` : ""}`;
+        const title = String(props.field_name ?? props.field_id ?? "");
+        const subtitle = `Field · ${country}${area ? ` · ${String(area)}` : ""}`;
+        const metric =
+          props.latest_oil_bpd != null && Number.isFinite(Number(props.latest_oil_bpd))
+            ? `Latest Oil: ${formatCompactNumber(Number(props.latest_oil_bpd))} bbl/d`
+            : undefined;
+        node = buildPopupDom(title, subtitle, metric);
       }
-      popupRef.current?.setLngLat(e.lngLat).setHTML(html).addTo(map);
+      popupRef.current?.setLngLat(e.lngLat).setDOMContent(node).addTo(map);
     });
+
+    const handleCanvasLeave = () => {
+      map.getCanvas().style.cursor = "";
+      popupRef.current?.remove();
+    };
+    map.getCanvas().addEventListener("mouseleave", handleCanvasLeave);
 
     map.on("click", (e) => {
       const interactiveLayers = getInteractiveLayers();
@@ -278,6 +325,7 @@ export function MapPane({
     });
 
     return () => {
+      map.getCanvas().removeEventListener("mouseleave", handleCanvasLeave);
       popupRef.current?.remove();
       map.remove();
       mapRef.current = null;
@@ -355,19 +403,35 @@ export function MapPane({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
-    if (
-      (selection.kind === "field" || selection.kind === "facility" || selection.kind === "well") &&
-      selection.lon !== undefined &&
-      selection.lat !== undefined
-    ) {
+    if (selection.kind !== "field" && selection.kind !== "facility" && selection.kind !== "well") {
+      return;
+    }
+    let lon = selection.lon;
+    let lat = selection.lat;
+    if (lon === undefined || lat === undefined) {
+      if (selection.kind === "field") {
+        const hit = fieldsSummary.find(
+          (f) => f.source === selection.source && f.field_id === selection.id,
+        );
+        lon = hit?.lon ?? undefined;
+        lat = hit?.lat ?? undefined;
+      } else if (selection.kind === "facility") {
+        const hit = facilitiesSummary.find(
+          (f) => f.source === selection.source && f.facility_id === selection.id,
+        );
+        lon = hit?.lon ?? undefined;
+        lat = hit?.lat ?? undefined;
+      }
+    }
+    if (lon !== undefined && lat !== undefined) {
       const targetZoom = selection.kind === "well" ? 10.5 : selection.kind === "facility" ? 9.5 : 8;
       map.flyTo({
-        center: [selection.lon, selection.lat],
+        center: [lon, lat],
         zoom: Math.max(map.getZoom(), targetZoom),
         duration: 650,
       });
     }
-  }, [selection, mapReady]);
+  }, [selection, mapReady, fieldsSummary, facilitiesSummary]);
 
   return (
     <section

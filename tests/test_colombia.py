@@ -674,3 +674,62 @@ def test_municipality_aggregation_and_unit_conversion_invariant(
     )
     assert tbl.column("oil_prod")[0].as_py() == pytest.approx(expected_oil, rel=1e-4, abs=1e-3)
     assert tbl.column("gas_prod")[0].as_py() == pytest.approx(expected_gas, rel=1e-4, abs=1e-3)
+
+
+def test_colombia_arcgis_200_error_falls_back_to_anh_and_splits_on_limit(tmp_path: Path) -> None:
+    def error_handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if "sgc.gov.co" in url:
+            return httpx2.Response(200, json={"error": {"code": 500, "message": "backend down"}})
+        if "geovisor.anh.gov.co" in url:
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {"UWI": "ANH-1", "WELL_NAME": "POZO 1"},
+                            "geometry": {"type": "Point", "coordinates": [-71.5, 3.8]},
+                        }
+                    ],
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(error_handler))
+    dl = colombia._fetch_wells_geojson(client, tmp_path / "wells.geojson")
+    payload = json.loads(dl.path.read_text(encoding="utf-8"))
+    assert len(payload["features"]) == 1
+    assert payload["features"][0]["properties"]["UWI"] == "ANH-1"
+
+    # When SGC reports exceededTransferLimit on a multi-ID chunk, it must recursively split.
+    def split_handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if "returnIdsOnly=true" in url:
+            return httpx2.Response(200, json={"objectIds": [1, 2]})
+        if "OBJECTID%3E%3D1+AND+OBJECTID%3C%3D2" in url:
+            return httpx2.Response(
+                200,
+                json={"type": "FeatureCollection", "exceededTransferLimit": True, "features": []},
+            )
+        if "OBJECTID%3E%3D1+AND+OBJECTID%3C%3D1" in url:
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "features": [{"type": "Feature", "properties": {"OBJECTID": 1}}],
+                },
+            )
+        return httpx2.Response(
+            200,
+            json={
+                "type": "FeatureCollection",
+                "features": [{"type": "Feature", "properties": {"OBJECTID": 2}}],
+            },
+        )
+
+    split_client = httpx2.Client(transport=httpx2.MockTransport(split_handler))
+    dl_split = colombia._fetch_sgc_wells_geojson(split_client, tmp_path / "split.geojson")
+    split_feats = json.loads(dl_split.path.read_text(encoding="utf-8"))["features"]
+    assert [f["properties"]["OBJECTID"] for f in split_feats] == [1, 2]

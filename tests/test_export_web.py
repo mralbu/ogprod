@@ -688,3 +688,25 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
     assert sources.get("norway").search_all_wells is False
     assert sources.get("mexico").search_all_wells is False
     assert sources.get("uk").search_all_wells is False
+
+
+def test_export_web_guards_float32_inf_and_nat(tmp_path: Path) -> None:
+    import numpy as np
+
+    assert export_web._round_opt(np.float32("inf")) is None
+    assert export_web._round_opt(np.float32("-inf")) is None
+    assert export_web._round_opt(np.float32("nan")) is None
+    assert export_web._round_opt(np.float32(12.345), 2) == 12.35
+
+    with pytest.raises(ValueError, match="Out of range float"):
+        export_web._atomic_write_json(tmp_path / "bad.json", {"x": float("inf")})
+
+    pt = export_web._row_to_monthly_point({"period": pd.NaT, "oil_prod": np.float32("inf")})
+    assert pt == {"p": ""}
+
+    summary = export_web._build_fields_summary(
+        schema.empty_geo(schema.GeoKind.FIELDS),
+        {("brazil", "F1"): {"latest_period": pd.NaT, "latest_oil_bpd": np.float32("inf")}},
+    )
+    assert summary[0]["latest_period"] is None
+    assert summary[0]["latest_oil_bpd"] is None

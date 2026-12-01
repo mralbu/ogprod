@@ -8,6 +8,7 @@ from pathlib import Path
 import geopandas as gpd
 import pandas as pd
 import pyarrow as pa
+import pytest
 import shapely
 
 from ogprod import Store, schema
@@ -204,3 +205,45 @@ def test_multi_source_pruning_matches_filtered_full_scan(tmp_path: Path) -> None
             pd.testing.assert_frame_equal(actual.reset_index(drop=True), expected)
 
     check()
+
+
+def test_write_geo_rejects_null_source_and_path_traversal(tmp_path: Path) -> None:
+    null_src = gpd.GeoDataFrame(
+        {"source": [pd.NA], "facility_id": ["F1"], "facility_name": ["F1"]},
+        geometry=[shapely.Point(-42.5, -24.5)],
+        crs="EPSG:4326",
+    )
+    with pytest.raises(schema.SchemaError, match="source"):
+        write_geo(null_src, schema.GeoKind.FACILITIES, root=tmp_path)
+
+    with pytest.raises(ValueError, match="invalid source name"):
+        load_geo(schema.GeoKind.FACILITIES, source="../escape", root=tmp_path)
+
+    from ogprod.store import _safe_remote_dest
+
+    for bad_key in ("../escape.csv", "/etc/passwd", "a/../../b.csv", "a\\b.csv"):
+        with pytest.raises(ValueError, match="remote file key"):
+            _safe_remote_dest(tmp_path, bad_key)
+
+
+def test_load_production_accepts_datetime_bounds(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    tbl = base.build_production_table(
+        source="norway",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(["F1"]),
+        entity_name=pd.Series(["Field 1"]),
+        period=pd.Series([date(2026, 1, 1)]),
+        field_id=pd.Series(["F1"]),
+        field_name=pd.Series(["Field 1"]),
+        rates={"oil_prod": pd.Series([1000.0])},
+    )
+    write_production(tbl, root=tmp_path)
+    df = load_production(
+        source="norway",
+        start=datetime(2026, 1, 1, 12, 30),
+        end=datetime(2026, 1, 1, 23, 59),
+        root=tmp_path,
+    )
+    assert len(df) == 1

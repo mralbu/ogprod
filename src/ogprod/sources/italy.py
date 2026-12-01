@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 from datetime import date
 from pathlib import Path
@@ -114,6 +115,9 @@ def _read_text(raw: base.RawFile, *, encoding: str = "utf-8-sig") -> str:
     return data.decode(encoding) if isinstance(data, bytes) else str(data)
 
 
+_MULTI_DOT_THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3}){2,}$")
+
+
 def _parse_float(value: str | None) -> float | None:
     if value is None:
         return None
@@ -121,13 +125,19 @@ def _parse_float(value: str | None) -> float | None:
     if not cleaned:
         return None
     if "," in cleaned and "." in cleaned:
-        cleaned = cleaned.replace(".", "").replace(",", ".")
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
     elif "," in cleaned:
         cleaned = cleaned.replace(",", ".")
+    elif _MULTI_DOT_THOUSANDS_RE.match(cleaned):
+        cleaned = cleaned.replace(".", "")
     try:
-        return float(cleaned)
+        num = float(cleaned)
     except ValueError:
         return None
+    return num if math.isfinite(num) else None
 
 
 def _parse_ddmmyyyy(value: str | None) -> str | None:
@@ -331,6 +341,27 @@ def _strip_cdata(raw_name: str) -> str:
     return (match.group(1) if match else raw_name).strip()
 
 
+def _decode_kml_text(raw: bytes) -> str:
+    """Decode UTF-8 KML markup while falling back to cp1252 only on stray non-UTF-8 bytes."""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    out: list[str] = []
+    pos = 0
+    n = len(raw)
+    while pos < n:
+        try:
+            out.append(raw[pos:].decode("utf-8"))
+            break
+        except UnicodeDecodeError as err:
+            if err.start > 0:
+                out.append(raw[pos : pos + err.start].decode("utf-8"))
+            out.append(raw[pos + err.start : pos + err.end].decode("cp1252", errors="replace"))
+            pos += err.end
+    return "".join(out)
+
+
 def _parse_kml_polygons(path: Path) -> dict[str, tuple[str, Polygon | MultiPolygon]]:
     """Extract and dissolve concession polygons by normalized name from an UNMIG KML.
 
@@ -338,7 +369,7 @@ def _parse_kml_polygons(path: Path) -> dict[str, tuple[str, Polygon | MultiPolyg
     inside UTF-8 markup; parsing ``<Placemark>`` / ``<Polygon>`` blocks directly avoids
     strict XML parser failures and XML entity expansion risks.
     """
-    text = path.read_bytes().decode("cp1252", errors="replace")
+    text = _decode_kml_text(path.read_bytes())
     grouped: dict[str, tuple[str, list[Polygon | MultiPolygon]]] = {}
     for pm_match in _PLACEMARK_RE.finditer(text):
         block = pm_match.group(1)
@@ -560,6 +591,11 @@ def _parse_facilities(paths: list[Path]) -> gpd.GeoDataFrame:
     if not records:
         return schema.empty_geo(schema.GeoKind.FACILITIES)
     gdf = gpd.GeoDataFrame(records, geometry="geometry", crs=schema.GEO_CRS)
+    gdf = gpd.GeoDataFrame(
+        gdf.drop_duplicates(subset=["facility_id"], keep="first"),
+        geometry="geometry",
+        crs=schema.GEO_CRS,
+    )
     return geo.prepare_geo(gdf, schema.GeoKind.FACILITIES, crs=schema.GEO_CRS)
 
 
@@ -594,6 +630,11 @@ def _parse_wells(paths: list[Path]) -> gpd.GeoDataFrame:
     if not records:
         return schema.empty_geo(schema.GeoKind.WELLS)
     gdf = gpd.GeoDataFrame(records, geometry="geometry", crs=schema.GEO_CRS)
+    gdf = gpd.GeoDataFrame(
+        gdf.drop_duplicates(subset=["well_id"], keep="first"),
+        geometry="geometry",
+        crs=schema.GEO_CRS,
+    )
     return geo.prepare_geo(gdf, schema.GeoKind.WELLS, crs=schema.GEO_CRS)
 
 

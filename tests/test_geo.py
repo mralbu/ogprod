@@ -135,3 +135,22 @@ def test_assign_by_largest_overlap_sums_multi_part_regions_and_handles_nulls() -
     assert assigned.iloc[0] == "SPLIT"
     assert pd.isna(assigned.iloc[1])
     assert pd.isna(assigned.iloc[2])
+
+
+def test_prepare_geo_extracts_polygonal_parts_from_make_valid_collection() -> None:
+    # Self-intersecting polygon with a dangling spike makes shapely.make_valid() return
+    # a GeometryCollection (Polygon + LineString).
+    spiky = shapely.Polygon(
+        [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0), (0.0, 0.0), (5.0, 5.0), (0.0, 0.0)]
+    )
+    assert shapely.make_valid(spiky).geom_type == "GeometryCollection"
+
+    gdf = gpd.GeoDataFrame(
+        {"source": ["mexico"], "field_id": ["F1"], "field_name": ["Field 1"]},
+        geometry=[spiky],
+        crs="EPSG:4326",
+    )
+    prepared = geo.prepare_geo(gdf, schema.GeoKind.FIELDS)
+    assert len(prepared) == 1
+    assert prepared.geometry.iloc[0].geom_type in {"Polygon", "MultiPolygon"}
+    assert prepared.geometry.iloc[0].is_valid

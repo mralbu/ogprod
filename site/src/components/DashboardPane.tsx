@@ -269,7 +269,7 @@ export function DashboardPane({
           selectedFacility={selectedFacility}
           activeSourcesMeta={activeSourcesMeta}
           wellPartitionsQueried={wellPartitionsQueried}
-          canExport={hasChartData}
+          canExport={hasChartData && !loadingSeries && !seriesError}
           onBackToOverview={() => onSelectEntity({ kind: "overview" })}
           onExportPng={handleExportPng}
           onExportCsv={handleExportCsv}

@@ -417,3 +417,29 @@ def test_clean_int_id_strips_float_suffix(n: int) -> None:
     assert cleaned.iloc[1] == str(n)
     assert cleaned.iloc[2] == str(n)
     assert pd.isna(cleaned.iloc[3])
+
+
+def test_argentina_wells_reproject_before_bounds_filter(tmp_path: Path) -> None:
+    import geopandas as gpd
+    import shapely
+
+    projected = gpd.GeoDataFrame(
+        {
+            "idpozo": ["12345"],
+            "sigla": ["YPF.Nq.LLL-1"],
+            "yacimiento": ["Loma La Lata"],
+            "cuenca": ["NEUQUINA"],
+            "provincia": ["Neuquén"],
+        },
+        geometry=[shapely.Point(-68.6, -38.5)],
+        crs="EPSG:4326",
+    ).to_crs("EPSG:3857")
+    shp_path = tmp_path / "pozos_3857.geojson"
+    projected.to_file(shp_path, driver="GeoJSON")
+
+    wells = argentina.Argentina().parse_geo(schema.GeoKind.WELLS, [shp_path])
+    assert len(wells) == 1
+    geom = wells.geometry.iloc[0]
+    assert geom is not None
+    assert geom.x == pytest.approx(-68.6, abs=1e-4)
+    assert geom.y == pytest.approx(-38.5, abs=1e-4)

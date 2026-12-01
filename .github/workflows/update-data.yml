@@ -41,8 +41,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: mirror-publish
@@ -73,21 +71,27 @@ jobs:
         id: refresh
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          INPUT_SOURCES: ${{ inputs.sources || 'norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy' }}
+          INPUT_FULL_HISTORY: ${{ inputs.full_history }}
+          INPUT_PRUNE_LEGACY: ${{ inputs.prune_legacy }}
+          INPUT_UPDATE_CARD: ${{ inputs.update_card }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           args=(
-            --sources "${{ inputs.sources || 'norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy' }}"
+            --sources "${INPUT_SOURCES}"
             --data-dir ./data
           )
-          if [[ "${{ inputs.full_history }}" == "true" ]]; then args+=(--full-history); fi
-          if [[ "${{ inputs.prune_legacy }}" == "true" ]]; then args+=(--prune-legacy); fi
-          if [[ "${{ inputs.update_card }}" == "true" ]]; then args+=(--update-card); fi
-          if [[ "${{ inputs.force }}" == "true" ]]; then args+=(--force); fi
-          if [[ "${{ inputs.dry_run }}" == "true" ]]; then args+=(--dry-run); fi
+          if [[ "${INPUT_FULL_HISTORY}" == "true" ]]; then args+=(--full-history); fi
+          if [[ "${INPUT_PRUNE_LEGACY}" == "true" ]]; then args+=(--prune-legacy); fi
+          if [[ "${INPUT_UPDATE_CARD}" == "true" ]]; then args+=(--update-card); fi
+          if [[ "${INPUT_FORCE}" == "true" ]]; then args+=(--force); fi
+          if [[ "${INPUT_DRY_RUN}" == "true" ]]; then args+=(--dry-run); fi
           uv run --group publish python -m scripts.ci_refresh "${args[@]}"
 
   deploy-site:
     needs: update
-    if: ${{ always() && needs.update.outputs.changed == 'true' }}
+    if: ${{ !cancelled() && (success() || failure()) && needs.update.outputs.changed == 'true' }}
     uses: ./.github/workflows/deploy-site.yml
     permissions:
       contents: read

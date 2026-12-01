@@ -233,3 +233,18 @@ def test_parsers_reject_non_empty_csv_collapsing_to_zero_rows() -> None:
     )
     with pytest.raises(ValueError, match="0 valid field/period rows"):
         mexico.Mexico().parse_production(io.BytesIO(mx_null_fields.encode("utf-8")))
+
+
+def test_audit_store_reports_corrupt_parquet_without_crashing(tmp_path: Path) -> None:
+    bad_prod = tmp_path / "store" / "production" / "source=norway" / "year=2025" / "data.parquet"
+    bad_prod.parent.mkdir(parents=True, exist_ok=True)
+    bad_prod.write_bytes(b"not a valid parquet file")
+
+    bad_geo = tmp_path / "store" / "geo" / "fields" / "norway.parquet"
+    bad_geo.parent.mkdir(parents=True, exist_ok=True)
+    bad_geo.write_bytes(b"corrupt geoparquet bytes")
+
+    report = audit.audit_store(tmp_path, reference_date=date(2025, 2, 1))
+    assert not report.ok
+    checks = {f.check for f in report.errors}
+    assert {"partition", "geo_schema"} <= checks

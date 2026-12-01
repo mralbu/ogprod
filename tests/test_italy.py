@@ -257,3 +257,50 @@ def test_store_roundtrip_and_web_export_methodology_note(tmp_path: Path) -> None
     llms_text = (out_dir / "llms.txt").read_text(encoding="utf-8")
     assert "### Methodology Notes" in llms_text
     assert "`italy`: Liquids converted from UNMIG mass (kg)" in llms_text
+
+
+def test_italy_kml_utf8_accents_float_parsing_and_geo_dedup(tmp_path: Path) -> None:
+    # UTF-8 accented concession name alongside stray cp1252 smart quotes (\x93/\x94).
+    kml = tmp_path / "titoli-idrocarburi.kml"
+    kml.write_bytes(
+        (
+            '<?xml version="1.0" encoding="UTF-8"?><kml><Document><Placemark>'
+            "<name>SAN NICOLÒ</name>"
+            "<description>Note "
+        ).encode()
+        + b"\x93quoted\x94"
+        + (
+            b"</description><Polygon><outerBoundaryIs><LinearRing><coordinates>"
+            b"16.0,40.3,0 16.1,40.3,0 16.1,40.4,0 16.0,40.4,0 16.0,40.3,0"
+            b"</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>"
+        )
+    )
+    titoli_csv = tmp_path / "titoli-idrocarburi.csv"
+    titoli_csv.write_text(
+        "id;tipo;titolo;titolari;conferimento;sospensione;vigenza;ubic;zona;area;provvedimenti;note\n"
+        "500;Concessione di coltivazione;SAN NICOLÒ;ENI (100%);"
+        "01/01/2000;;primo periodo;Terra;Calabria;12,5;;\n",
+        encoding="utf-8-sig",
+    )
+    gdf = sources.get("italy").parse_geo(schema.GeoKind.FIELDS, [kml, titoli_csv])
+    assert list(gdf["field_id"]) == ["SAN NICOLO"]
+    assert gdf.iloc[0]["field_code"] == "500"
+
+    assert italy._parse_float("1.234.567") == 1_234_567.0
+    assert italy._parse_float("1.234,56") == pytest.approx(1234.56)
+    assert italy._parse_float("1,234.56") == pytest.approx(1234.56)
+    assert italy._parse_float("nan") is None
+    assert italy._parse_float("inf") is None
+    assert italy._parse_float("-Infinity") is None
+
+    dup_wells = tmp_path / "pozzi-idrocarburi.csv"
+    dup_wells.write_bytes(
+        (
+            "Id;Nome pozzo;Min;Ub;Stato;Campo;Centrale;Concessione;Piattaforma;Operatore;"
+            "Longitudine;Latitudine;Sez;Pr\n"
+            "5;WELL A;G;T;PR;F1;C1;SAN NICOLÒ;;ENI;16,2;40,5;NA;MT\n"
+            "5;WELL A DUP;G;T;PR;F1;C1;SAN NICOLÒ;;ENI;16,2;40,5;NA;MT\n"
+        ).encode("latin-1")
+    )
+    wells = sources.get("italy").parse_geo(schema.GeoKind.WELLS, [dup_wells])
+    assert list(wells["well_id"]) == ["5"]

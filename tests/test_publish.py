@@ -421,3 +421,47 @@ def test_ci_refresh_isolates_failing_source_and_publishes_healthy(tmp_path: Path
     assert published_calls[0]["update_card"] is True
     assert outcome.publish is not None
     assert outcome.publish.changed is True
+
+
+def test_ci_refresh_isolates_sanity_gate_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_out = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    publish_attempts: list[list[str]] = []
+
+    class StubStore(Store):
+        def ingest(self, source: str, **kwargs: Any) -> Any:
+            del source, kwargs
+            return type(
+                "Summary",
+                (),
+                {"production_rows": 5, "partitions": (tmp_path / "p.parquet",), "geo_counts": {}},
+            )()
+
+    def fake_publish(**kwargs: Any) -> publish_mirror.PublishResult:
+        selected = list(kwargs["selected_sources"])
+        publish_attempts.append(selected)
+        if "mexico" in selected:
+            raise publish_mirror.SanityGateError(
+                "mexico/2026: row count dropped 50.0%",
+                failed_sources=("mexico",),
+            )
+        return publish_mirror.PublishResult(
+            repo_id="mralbu/ogprod", changed=True, uploaded=1, skipped=0, deleted=0
+        )
+
+    outcome = ci_refresh.run_refresh(
+        ["norway", "mexico"],
+        data_dir=tmp_path,
+        db=StubStore(tmp_path),
+        publish_fn=fake_publish,
+    )
+    assert publish_attempts == [["norway", "mexico"], ["norway"]]
+    assert outcome.succeeded == ("norway",)
+    assert "mexico" in outcome.failed
+    assert outcome.publish is not None
+    assert outcome.publish.changed is True
+    out_text = gh_out.read_text(encoding="utf-8")
+    assert "succeeded=norway\n" in out_text
+    assert "failed=mexico\n" in out_text

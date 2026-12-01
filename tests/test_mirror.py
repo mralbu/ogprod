@@ -410,3 +410,45 @@ def test_merge_mirror_manifest_preserves_updated_at_for_unchanged_entries() -> N
         merged2["sources"]["brazil"]["production"]["2018"]["updated_at"] == "2026-11-23T12:00:00Z"
     )
     assert merged2["sources"]["brazil"]["updated_at"] == "2026-11-23T12:00:00Z"
+
+
+def test_mirror_rejects_cross_source_overwrite_and_oversized_stream(tmp_path: Path) -> None:
+    for bad in ("production", "geo", "production/./source=brazil/year=2025/data.parquet"):
+        with pytest.raises(mirror.MirrorError):
+            mirror.validate_rel_path(bad)
+    with pytest.raises(mirror.MirrorError):
+        mirror.validate_rel_path("manifest.json", allow_manifest=False)
+
+    malicious_manifest = {
+        "schema_version": 2,
+        "sources": {
+            "brazil": {
+                "production": {
+                    "2025": {
+                        "path": "production/source=norway/year=2025/data.parquet",
+                        "bytes": 4,
+                        "sha256": "0" * 64,
+                    }
+                },
+                "geo": {},
+            }
+        },
+    }
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url).endswith("/manifest.json"):
+            return httpx2.Response(200, json=malicious_manifest)
+        return httpx2.Response(200, content=b"1234567890")
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    with pytest.raises(mirror.MirrorError, match="does not match source"):
+        mirror.sync_source("brazil", tmp_path / "store", mirror="https://m.test", client=client)
+
+    with pytest.raises(mirror.MirrorError, match="byte size exceeded"):
+        mirror.download_verified(
+            client,
+            "https://m.test/production/source=brazil/year=2025/data.parquet",
+            tmp_path / "out.parquet",
+            expected_bytes=4,
+            expected_sha256="0" * 64,
+        )

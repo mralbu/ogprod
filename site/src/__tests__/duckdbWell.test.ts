@@ -29,7 +29,7 @@ describe("lazy DuckDB-WASM well query pruning", () => {
       ["https://example.com/production/source=brazil/year=2026/data.parquet"],
       "7-O'NEIL-1-RJS",
     );
-    expect(sql).toContain("WHERE entity_id = '7-O''NEIL-1-RJS'");
+    expect(sql).toContain("WHERE entity_type = 'well' AND entity_id = '7-O''NEIL-1-RJS'");
     expect(sql).toContain("read_parquet(['https://example.com/production/source=brazil/year=2026/data.parquet'])");
   });
 

@@ -12,10 +12,20 @@ function dataUrl(relativePath: string): string {
   return `${normalizedBase}data/${relativePath.replace(/^\/+/, "")}`;
 }
 
+class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(relativePath: string, status: number) {
+    super(`Failed to fetch ${relativePath} (${status})`);
+    this.name = "HttpStatusError";
+    this.status = status;
+  }
+}
+
 async function fetchJson<T>(relativePath: string): Promise<T> {
   const resp = await fetch(dataUrl(relativePath));
   if (!resp.ok) {
-    throw new Error(`Failed to fetch ${relativePath} (${resp.status})`);
+    throw new HttpStatusError(relativePath, resp.status);
   }
   return (await resp.json()) as T;
 }
@@ -51,11 +61,20 @@ const fieldShardCache = new Map<string, Promise<Record<string, MonthlyPoint[]>>>
 const facilityShardCache = new Map<string, Promise<Record<string, MonthlyPoint[]>>>();
 let searchIndexPromise: Promise<SearchEntry[]> | null = null;
 
+export function clearDataClientCaches(): void {
+  fieldShardCache.clear();
+  facilityShardCache.clear();
+  searchIndexPromise = null;
+}
+
 export function loadFieldMonthlyShard(source: string): Promise<Record<string, MonthlyPoint[]>> {
   let pending = fieldShardCache.get(source);
   if (!pending) {
     pending = fetchJson<Record<string, MonthlyPoint[]>>(`rollups/field_monthly/${source}.json`).catch(
-      () => ({}),
+      (err: unknown) => {
+        fieldShardCache.delete(source);
+        throw err;
+      },
     );
     fieldShardCache.set(source, pending);
   }
@@ -67,7 +86,13 @@ export function loadFacilityMonthlyShard(source: string): Promise<Record<string,
   if (!pending) {
     pending = fetchJson<Record<string, MonthlyPoint[]>>(
       `rollups/facility_monthly/${source}.json`,
-    ).catch(() => ({}));
+    ).catch((err: unknown) => {
+      if (err instanceof HttpStatusError && err.status === 404) {
+        return {};
+      }
+      facilityShardCache.delete(source);
+      throw err;
+    });
     facilityShardCache.set(source, pending);
   }
   return pending;
@@ -75,7 +100,10 @@ export function loadFacilityMonthlyShard(source: string): Promise<Record<string,
 
 export function loadSearchIndex(): Promise<SearchEntry[]> {
   if (!searchIndexPromise) {
-    searchIndexPromise = fetchJson<SearchEntry[]>("search/index.json").catch(() => []);
+    searchIndexPromise = fetchJson<SearchEntry[]>("search/index.json").catch((err: unknown) => {
+      searchIndexPromise = null;
+      throw err;
+    });
   }
   return searchIndexPromise;
 }

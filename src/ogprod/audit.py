@@ -149,8 +149,11 @@ def _audit_one_partition(path: Path, src: str, year: int) -> list[AuditFinding]:
     return findings
 
 
-def _audit_production_partitions(root: Path, selected: list[str]) -> list[AuditFinding]:
+def _audit_production_partitions(
+    root: Path, selected: list[str]
+) -> tuple[list[AuditFinding], set[Path]]:
     findings: list[AuditFinding] = []
+    unreadable: set[Path] = set()
     prod_root = store.store_dir(root) / "production"
     for src in selected:
         src_dir = prod_root / f"source={src}"
@@ -161,8 +164,11 @@ def _audit_production_partitions(root: Path, selected: list[str]) -> list[AuditF
             if not data_file.exists():
                 continue
             year = int(yr_dir.name.split("=", 1)[1])
-            findings.extend(_audit_one_partition(data_file, src, year))
-    return findings
+            part_findings = _audit_one_partition(data_file, src, year)
+            findings.extend(part_findings)
+            if any(f.check == "partition" for f in part_findings):
+                unreadable.add(data_file.resolve())
+    return findings, unreadable
 
 
 def _missing_months_in_span(periods: list[date]) -> list[str]:
@@ -423,8 +429,9 @@ def _audit_geo_string_columns(
     return findings
 
 
-def _audit_geo_tables(root: Path, selected: list[str]) -> list[AuditFinding]:
+def _audit_geo_tables(root: Path, selected: list[str]) -> tuple[list[AuditFinding], set[Path]]:
     findings: list[AuditFinding] = []
+    unreadable: set[Path] = set()
     geo_root = store.store_dir(root) / "geo"
     for kind in schema.GeoKind:
         for src in selected:
@@ -438,9 +445,36 @@ def _audit_geo_tables(root: Path, selected: list[str]) -> list[AuditFinding]:
                 findings.append(
                     AuditFinding("error", src, "geo_schema", f"{kind.value}: invalid ({err})")
                 )
+                unreadable.add(path.resolve())
                 continue
             findings.extend(_audit_geo_string_columns(gdf, src, kind))
-    return findings
+    return findings, unreadable
+
+
+def _register_healthy_views(
+    con: duckdb.DuckDBPyConnection,
+    root: Path,
+    excluded: set[Path],
+) -> None:
+    prod_files = [
+        f for f in store._production_files(root, None, None, None) if f.resolve() not in excluded
+    ]
+    if prod_files:
+        con.register("production", con.read_parquet([str(f) for f in prod_files]))
+    else:
+        con.register("production", schema.empty_production())
+
+    for kind in schema.GeoKind:
+        folder = store.store_dir(root) / "geo" / kind.value
+        geo_files = (
+            [f for f in sorted(folder.glob("*.parquet")) if f.resolve() not in excluded]
+            if folder.exists()
+            else []
+        )
+        if geo_files:
+            con.register(kind.value, con.read_parquet([str(f) for f in geo_files]))
+        else:
+            con.register(kind.value, pd.DataFrame(columns=list(schema.GEO_SPECS[kind].columns)))
 
 
 def audit_store(
@@ -458,11 +492,13 @@ def audit_store(
 
     ref_date = reference_date or datetime.now(tz=UTC).date()
     findings: list[AuditFinding] = []
-    findings.extend(_audit_production_partitions(base_root, selected))
-    findings.extend(_audit_geo_tables(base_root, selected))
+    prod_findings, bad_prod = _audit_production_partitions(base_root, selected)
+    geo_findings, bad_geo = _audit_geo_tables(base_root, selected)
+    findings.extend(prod_findings)
+    findings.extend(geo_findings)
 
     with duckdb.connect() as con:
-        store._register_store_views(con, base_root)
+        _register_healthy_views(con, base_root, bad_prod | bad_geo)
         findings.extend(_audit_monthly_continuity(con, selected))
         findings.extend(
             _audit_staleness(con, selected, reference_date=ref_date, stale_months=stale_months)

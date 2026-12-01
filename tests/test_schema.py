@@ -133,3 +133,14 @@ def test_validate_production_rejects_infinite_rates() -> None:
             period=pd.Series([date(2026, 1, 1)]),
             rates={"oil_prod": pd.Series([math.inf])},
         )
+
+
+def test_normalize_key_handles_missing_scalars_and_series_map() -> None:
+    import numpy as np
+    import pandas as pd
+
+    for missing in (None, pd.NA, np.nan, pd.NaT, "   "):
+        assert schema.normalize_key(missing) == ""
+
+    series = pd.Series(["Búzios", pd.NA, "", "  Forties  "], dtype="string")
+    assert series.map(schema.normalize_key).tolist() == ["BUZIOS", "", "", "FORTIES"]

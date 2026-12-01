@@ -107,13 +107,15 @@ def _fetch_arcgis_geojson(
     while True:
         url = (
             f"{_FACTMAPS_BASE}/{layer_id}/query"
-            f"?where=1%3D1&outFields={out_fields}&outSR=4326"
+            f"?where=1%3D1&outFields={out_fields}&outSR=4326&orderByFields=OBJECTID+ASC"
             f"&resultOffset={offset}&resultRecordCount={_PAGE_SIZE}&f=geojson"
         )
         if not first_url:
             first_url = url
         resp = base.get_with_retry(http, url)
         payload = resp.json()
+        if isinstance(payload, dict) and "error" in payload:
+            raise ValueError(f"Sodir FactMaps layer {layer_id} ArcGIS error: {payload['error']}")
         page_feats = payload.get("features", [])
         features.extend(page_feats)
         if not _has_more_arcgis_pages(payload, len(page_feats)):

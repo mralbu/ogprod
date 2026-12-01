@@ -207,3 +207,16 @@ def test_norway_rejects_unparseable_year_month() -> None:
     )
     with pytest.raises(ValueError, match="unparseable year/month"):
         norway.Norway().parse_production(io.BytesIO(bad_csv.encode("utf-8")))
+
+
+def test_norway_arcgis_200_error_raises_and_orders_by_objectid(tmp_path: Path) -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_urls.append(str(request.url))
+        return httpx2.Response(200, json={"error": {"code": 500, "message": "failed"}})
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    with pytest.raises(ValueError, match="ArcGIS error"):
+        norway._fetch_arcgis_geojson(client, 7100, "fldNpdidField", tmp_path / "fields.geojson")
+    assert any("orderByFields=OBJECTID+ASC" in u for u in seen_urls)

@@ -967,29 +967,53 @@ def _write_wells_geojson(
     )
 
 
+def _raise_on_arcgis_error(payload: Any, label: str) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise httpx2.RemoteProtocolError(f"{label} returned non-object JSON payload")
+    if "error" in payload:
+        raise httpx2.RemoteProtocolError(f"{label} ArcGIS error: {payload['error']}")
+    return payload
+
+
+def _arcgis_exceeded_limit(payload: dict[str, Any]) -> bool:
+    exceeded = payload.get("exceededTransferLimit")
+    if exceeded is None and isinstance(payload.get("properties"), dict):
+        exceeded = payload["properties"].get("exceededTransferLimit")
+    return bool(exceeded)
+
+
+def _fetch_sgc_chunk(http: httpx2.Client, chunk: list[int]) -> list[dict[str, Any]]:
+    params = urlencode(
+        {
+            "where": f"OBJECTID>={chunk[0]} AND OBJECTID<={chunk[-1]}",
+            "outFields": _SGC_WELLS_OUT_FIELDS,
+            "outSR": "4326",
+            "f": "geojson",
+        }
+    )
+    page = _raise_on_arcgis_error(
+        base.get_with_retry(http, f"{_SGC_WELLS_QUERY_URL}?{params}").json(),
+        "SGC BIP wells",
+    )
+    if _arcgis_exceeded_limit(page) and len(chunk) > 1:
+        mid = len(chunk) // 2
+        return _fetch_sgc_chunk(http, chunk[:mid]) + _fetch_sgc_chunk(http, chunk[mid:])
+    page_feats = page.get("features")
+    return page_feats if isinstance(page_feats, list) else []
+
+
 def _fetch_sgc_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadResult:
     """Download all SGC BIP wells via OBJECTID-range chunking into one GeoJSON file."""
     ids_params = urlencode({"where": "1=1", "returnIdsOnly": "true", "f": "json"})
     ids_url = f"{_SGC_WELLS_QUERY_URL}?{ids_params}"
-    ids_payload = base.get_with_retry(http, ids_url).json()
+    ids_payload = _raise_on_arcgis_error(base.get_with_retry(http, ids_url).json(), "SGC BIP IDs")
     raw_ids = ids_payload.get("objectIds") or []
     oids = sorted(int(oid) for oid in raw_ids)
 
     features: list[dict[str, Any]] = []
     for start in range(0, len(oids), _SGC_WELLS_CHUNK_SIZE):
         chunk = oids[start : start + _SGC_WELLS_CHUNK_SIZE]
-        params = urlencode(
-            {
-                "where": f"OBJECTID>={chunk[0]} AND OBJECTID<={chunk[-1]}",
-                "outFields": _SGC_WELLS_OUT_FIELDS,
-                "outSR": "4326",
-                "f": "geojson",
-            }
-        )
-        page = base.get_with_retry(http, f"{_SGC_WELLS_QUERY_URL}?{params}").json()
-        page_feats = page.get("features")
-        if isinstance(page_feats, list):
-            features.extend(page_feats)
+        features.extend(_fetch_sgc_chunk(http, chunk))
 
     return _write_wells_geojson(features, dest, ids_url)
 
@@ -1014,7 +1038,7 @@ def _fetch_anh_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadRe
         url = f"{_ANH_WELLS_QUERY_URL}?{params}"
         if not first_url:
             first_url = url
-        page = base.get_with_retry(http, url).json()
+        page = _raise_on_arcgis_error(base.get_with_retry(http, url).json(), "ANH Geovisor wells")
         page_feats = page.get("features") or []
         if not isinstance(page_feats, list) or not page_feats:
             break
