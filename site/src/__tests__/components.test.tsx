@@ -10,6 +10,8 @@ const {
   mockQueryWellSeriesFromMirror,
   mapHandlers,
   mockQueryRenderedFeatures,
+  mockSetFilter,
+  mockSetPaintProperty,
   mockSetDOMContent,
   mockPopupRemove,
   mockChartSetOption,
@@ -22,6 +24,8 @@ const {
   mockQueryWellSeriesFromMirror: vi.fn(),
   mapHandlers: new Map<string, (ev: unknown) => void>(),
   mockQueryRenderedFeatures: vi.fn(),
+  mockSetFilter: vi.fn(),
+  mockSetPaintProperty: vi.fn(),
   mockSetDOMContent: vi.fn(),
   mockPopupRemove: vi.fn(),
   mockChartSetOption: vi.fn(),
@@ -58,9 +62,15 @@ vi.mock("maplibre-gl", () => {
       return 4;
     }
     getLayer(id: string) {
-      return id === "fields-fill" || id === "facilities-symbol" || id === "wells-circle"
-        ? { id }
-        : undefined;
+      const types: Record<string, string> = {
+        "fields-fill": "fill",
+        "fields-outline": "line",
+        "fields-label": "symbol",
+        "facilities-symbol": "symbol",
+        "wells-circle": "circle",
+        "fields-selected": "line",
+      };
+      return id in types ? { id, type: types[id] } : undefined;
     }
     getSource() {
       return undefined;
@@ -77,8 +87,12 @@ vi.mock("maplibre-gl", () => {
       return { layers: [{ id: "water" }, { id: "waterway" }] };
     }
     setLayoutProperty() {}
-    setPaintProperty() {}
-    setFilter() {}
+    setPaintProperty(...args: unknown[]) {
+      mockSetPaintProperty(...args);
+    }
+    setFilter(...args: unknown[]) {
+      mockSetFilter(...args);
+    }
     fitBounds() {}
     flyTo() {}
     getCanvas() {
@@ -338,6 +352,41 @@ describe("TopBar", () => {
     await waitFor(() => {
       expect(screen.getByText("Búzios")).toBeTruthy();
     });
+  });
+
+  it("searches globally across all countries even when a single source is focused", async () => {
+    const entries: SearchEntry[] = [
+      { t: "field", s: "norway", id: "SVERDRUP", n: "Johan Sverdrup", lo: 530_000 },
+      { t: "field", s: "brazil", id: "BUZIOS", n: "Búzios", lo: 700_000 },
+      { t: "field", s: "uk", id: "FORTIES", n: "Forties", lo: 20_000 },
+    ];
+    mockLoadSearchIndex.mockResolvedValueOnce(entries);
+    const onSelectSearchEntry = vi.fn();
+
+    render(
+      <TopBar
+        sources={SEVEN_SOURCES}
+        activeSource="norway"
+        onSelectSource={vi.fn()}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={onSelectSearchEntry}
+      />,
+    );
+
+    const input = screen.getByRole("combobox", { name: "Search fields, FPSOs, and wells" });
+    fireEvent.focus(input);
+    await waitFor(() => {
+      const listbox = screen.getByRole("listbox", { name: "Search results" });
+      expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(3);
+    });
+
+    fireEvent.change(input, { target: { value: "Búzios" } });
+    const listbox = screen.getByRole("listbox", { name: "Search results" });
+    const filtered = listbox.querySelectorAll('[role="option"]');
+    expect(filtered).toHaveLength(1);
+    fireEvent.click(filtered[0]);
+    expect(onSelectSearchEntry).toHaveBeenCalledWith(entries[1]);
   });
 });
 
@@ -1041,5 +1090,39 @@ describe("DashboardPane, KpiStrip, and UtilizationChart", () => {
     );
     expect(mapContainer.textContent).toContain("40k+ m³/d");
     expect(mapContainer.textContent).not.toContain("250k+ bbl/d");
+  });
+
+  it("keeps other countries visible and applies subtle dimming when a single source is focused", async () => {
+    render(
+      <MapPane
+        meta={TEST_META}
+        activeSource="norway"
+        selection={{ kind: "overview" }}
+        unitSystem="oilfield_e3m3"
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+
+    const onStyleLoad = mapHandlers.get("style.load");
+    expect(onStyleLoad).toBeDefined();
+    onStyleLoad?.({});
+
+    await waitFor(() => {
+      expect(mockSetPaintProperty).toHaveBeenCalledWith(
+        "fields-fill",
+        "fill-opacity",
+        ["case", ["==", ["get", "source"], "norway"], 0.48, 0.16],
+      );
+    });
+
+    // Data layers must never be filtered by activeSource so neighboring countries stay clickable.
+    const filteredLayerIds = mockSetFilter.mock.calls.map(([id]) => id);
+    expect(filteredLayerIds).not.toContain("fields-fill");
+    expect(filteredLayerIds).not.toContain("fields-outline");
+    expect(filteredLayerIds).not.toContain("fields-label");
+    expect(filteredLayerIds).not.toContain("facilities-symbol");
+    expect(filteredLayerIds).not.toContain("wells-circle");
   });
 });

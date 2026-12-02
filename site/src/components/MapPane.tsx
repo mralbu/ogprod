@@ -11,6 +11,7 @@ import {
   buildFallbackLayers,
   buildOceanTerrainLayers,
   buildSelectionFilter,
+  buildSourceFocusPaint,
   buildVectorLayers,
   computeOverviewBounds,
   createDiamondSdfImage,
@@ -353,8 +354,6 @@ export function MapPane({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || styleRevision === 0) return;
-    const filter: maplibregl.FilterSpecification | null =
-      activeSource === null ? null : ["==", ["get", "source"], activeSource];
 
     const toggles: [string, boolean][] = [
       ["fields-fill", showFields],
@@ -366,7 +365,6 @@ export function MapPane({
     for (const [id, visible] of toggles) {
       if (!map.getLayer(id)) continue;
       map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
-      map.setFilter(id, filter);
     }
 
     const selectionToggles: [string, "field" | "facility" | "well", boolean][] = [
@@ -380,6 +378,33 @@ export function MapPane({
       map.setFilter(id, buildSelectionFilter(kind, selection, activeSource));
     }
   }, [activeSource, showFields, showFacilities, showWells, selection, mapReady, styleRevision]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || styleRevision === 0) return;
+    const focus = buildSourceFocusPaint(activeSource, basemapMode);
+
+    const fieldsLayer = map.getLayer("fields-fill");
+    if (fieldsLayer?.type === "fill") {
+      map.setPaintProperty("fields-fill", "fill-opacity", focus.fieldFillOpacity);
+    } else if (fieldsLayer?.type === "circle") {
+      map.setPaintProperty("fields-fill", "circle-opacity", focus.fieldFallbackCircleOpacity);
+      map.setPaintProperty("fields-fill", "circle-stroke-opacity", focus.fieldFallbackStrokeOpacity);
+    }
+    if (map.getLayer("fields-outline")) {
+      map.setPaintProperty("fields-outline", "line-opacity", focus.fieldOutlineOpacity);
+    }
+    if (map.getLayer("fields-label")) {
+      map.setPaintProperty("fields-label", "text-opacity", focus.fieldLabelOpacity);
+    }
+    if (map.getLayer("facilities-symbol")) {
+      map.setPaintProperty("facilities-symbol", "icon-opacity", focus.facilityIconOpacity);
+    }
+    if (map.getLayer("wells-circle")) {
+      map.setPaintProperty("wells-circle", "circle-opacity", focus.wellCircleOpacity);
+      map.setPaintProperty("wells-circle", "circle-stroke-opacity", focus.wellStrokeOpacity);
+    }
+  }, [activeSource, basemapMode, mapReady, styleRevision]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -405,9 +430,6 @@ export function MapPane({
     }
 
     const contrast = getOverlayContrastForBasemap(basemapMode);
-    if (map.getLayer("fields-fill") && map.getLayer("fields-fill")?.type === "fill") {
-      map.setPaintProperty("fields-fill", "fill-opacity", contrast.fieldFillOpacity);
-    }
     if (map.getLayer("facilities-symbol")) {
       map.setPaintProperty("facilities-symbol", "icon-halo-width", contrast.facilityHaloWidth);
     }

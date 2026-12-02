@@ -289,6 +289,118 @@ export function buildSelectionFilter(
   ];
 }
 
+// Opacity multiplier applied to non-selected countries when a source is focused.
+export const DIMMED_SOURCE_OPACITY_FACTOR = 0.33;
+
+type PaintOpacity = number | maplibregl.ExpressionSpecification;
+
+export interface SourceFocusPaint {
+  fieldFillOpacity: PaintOpacity;
+  fieldFallbackCircleOpacity: PaintOpacity;
+  fieldFallbackStrokeOpacity: PaintOpacity;
+  fieldOutlineOpacity: PaintOpacity;
+  fieldLabelOpacity: PaintOpacity;
+  facilityIconOpacity: PaintOpacity;
+  wellCircleOpacity: PaintOpacity;
+  wellStrokeOpacity: PaintOpacity;
+}
+
+function roundOpacity(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function sourceOpacityValue(activeSource: SourceFilter, full: number): PaintOpacity {
+  if (activeSource === null) return full;
+  return [
+    "case",
+    ["==", ["get", "source"], activeSource],
+    full,
+    roundOpacity(full * DIMMED_SOURCE_OPACITY_FACTOR),
+  ];
+}
+
+function sourceScaledExpr(
+  activeSource: SourceFilter,
+  expr: maplibregl.ExpressionSpecification,
+): maplibregl.ExpressionSpecification {
+  if (activeSource === null) return expr;
+  return [
+    "*",
+    expr,
+    ["case", ["==", ["get", "source"], activeSource], 1, DIMMED_SOURCE_OPACITY_FACTOR],
+  ];
+}
+
+/**
+ * Build per-layer opacity paint values that keep all countries visible and
+ * interactive while subtly dimming features outside `activeSource`.
+ */
+export function buildSourceFocusPaint(
+  activeSource: SourceFilter,
+  basemapMode: BasemapMode,
+): SourceFocusPaint {
+  const { fieldFillOpacity: baseFieldFill } = getOverlayContrastForBasemap(basemapMode);
+  const facMin = MAP_LAYER_MIN_ZOOM.facilities;
+  const lblMin = MAP_LAYER_MIN_ZOOM.fieldLabels;
+  const wellMin = MAP_LAYER_MIN_ZOOM.wells;
+
+  const wellLowBase: maplibregl.ExpressionSpecification = [
+    "case",
+    [">", ["coalesce", ["get", "latest_oil_bpd"], 0], 0],
+    0.4,
+    0.22,
+  ];
+  const wellHighBase: maplibregl.ExpressionSpecification = [
+    "case",
+    [">", ["coalesce", ["get", "latest_oil_bpd"], 0], 0],
+    0.9,
+    0.55,
+  ];
+
+  return {
+    fieldFillOpacity: sourceOpacityValue(activeSource, baseFieldFill),
+    fieldFallbackCircleOpacity: sourceOpacityValue(activeSource, 0.72),
+    fieldFallbackStrokeOpacity: sourceOpacityValue(activeSource, 1),
+    fieldOutlineOpacity: sourceOpacityValue(activeSource, 0.85),
+    fieldLabelOpacity: [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      lblMin,
+      0,
+      lblMin + 0.6,
+      sourceOpacityValue(activeSource, 0.9),
+    ],
+    facilityIconOpacity: [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      facMin,
+      sourceOpacityValue(activeSource, 0.65),
+      facMin + 0.8,
+      sourceOpacityValue(activeSource, 1),
+    ],
+    wellCircleOpacity: [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      wellMin,
+      sourceScaledExpr(activeSource, wellLowBase),
+      wellMin + 0.8,
+      sourceScaledExpr(activeSource, wellHighBase),
+    ],
+    wellStrokeOpacity: [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      wellMin,
+      sourceOpacityValue(activeSource, 0.35),
+      wellMin + 0.8,
+      sourceOpacityValue(activeSource, 0.85),
+    ],
+  };
+}
+
 const FACILITY_COLOR_EXPR: maplibregl.ExpressionSpecification = [
   "case",
   ["has", "oil_utilization"],

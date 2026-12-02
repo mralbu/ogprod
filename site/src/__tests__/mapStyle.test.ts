@@ -3,9 +3,11 @@ import {
   buildFallbackLayers,
   buildOceanTerrainLayers,
   buildSelectionFilter,
+  buildSourceFocusPaint,
   buildVectorLayers,
   computeOverviewBounds,
   createDiamondSdfImage,
+  DIMMED_SOURCE_OPACITY_FACTOR,
   FACILITY_ICON_ID,
   FALLBACK_BASEMAP,
   findOceanInsertBeforeId,
@@ -220,5 +222,69 @@ describe("ocean terrain basemap layers", () => {
     expect(ocean.fieldFillOpacity).toBeGreaterThan(light.fieldFillOpacity);
     expect(ocean.facilityHaloWidth).toBeGreaterThan(light.facilityHaloWidth);
     expect(ocean.wellStrokeWidth).toBeGreaterThan(light.wellStrokeWidth);
+  });
+});
+
+describe("buildSourceFocusPaint", () => {
+  it("uses full uniform opacity when no single source is focused", () => {
+    const light = buildSourceFocusPaint(null, "light");
+    const ocean = buildSourceFocusPaint(null, "ocean");
+
+    expect(light.fieldFillOpacity).toBe(0.48);
+    expect(ocean.fieldFillOpacity).toBe(0.62);
+    expect(light.fieldOutlineOpacity).toBe(0.85);
+    expect(light.fieldFallbackCircleOpacity).toBe(0.72);
+    expect(light.fieldFallbackStrokeOpacity).toBe(1);
+    expect(light.fieldLabelOpacity).toEqual([
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      MAP_LAYER_MIN_ZOOM.fieldLabels,
+      0,
+      MAP_LAYER_MIN_ZOOM.fieldLabels + 0.6,
+      0.9,
+    ]);
+  });
+
+  it("dims non-selected sources while keeping zoom interpolation at top level", () => {
+    const light = buildSourceFocusPaint("norway", "light");
+    const ocean = buildSourceFocusPaint("norway", "ocean");
+
+    expect(light.fieldFillOpacity).toEqual([
+      "case",
+      ["==", ["get", "source"], "norway"],
+      0.48,
+      0.16,
+    ]);
+    expect(ocean.fieldFillOpacity).toEqual([
+      "case",
+      ["==", ["get", "source"], "norway"],
+      0.62,
+      0.2,
+    ]);
+    expect(light.fieldOutlineOpacity).toEqual([
+      "case",
+      ["==", ["get", "source"], "norway"],
+      0.85,
+      0.28,
+    ]);
+
+    for (const expr of [
+      light.fieldLabelOpacity,
+      light.facilityIconOpacity,
+      light.wellCircleOpacity,
+      light.wellStrokeOpacity,
+    ]) {
+      expect(Array.isArray(expr)).toBe(true);
+      const arr = expr as unknown[];
+      expect(arr.slice(0, 3)).toEqual(["interpolate", ["linear"], ["zoom"]]);
+    }
+
+    const wellArr = light.wellCircleOpacity as unknown[];
+    expect(wellArr[6]).toEqual([
+      "*",
+      ["case", [">", ["coalesce", ["get", "latest_oil_bpd"], 0], 0], 0.9, 0.55],
+      ["case", ["==", ["get", "source"], "norway"], 1, DIMMED_SOURCE_OPACITY_FACTOR],
+    ]);
   });
 });

@@ -102,7 +102,6 @@ export function TopBar({
     const matches: SearchEntry[] = [];
     for (let i = 0; i < index.length; i += 1) {
       const item = index[i];
-      if (activeSource !== null && item.entry.s !== activeSource) continue;
       if (
         !q ||
         item.n.includes(q) ||
@@ -115,7 +114,7 @@ export function TopBar({
       }
     }
     return matches;
-  }, [index, query, activeSource]);
+  }, [index, query]);
 
   useEffect(() => {
     setActiveIndex((prev) => (results.length === 0 ? -1 : Math.min(prev, results.length - 1)));
