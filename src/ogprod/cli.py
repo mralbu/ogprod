@@ -65,13 +65,16 @@ def list_sources() -> None:
 @click.option(
     "--mirror",
     default=None,
-    help="Override mirror Hugging Face dataset repo or base URL (default: $OGPROD_MIRROR).",
+    help=(
+        "Override mirror Hugging Face dataset repo or base URL "
+        "(mirror origin only; default: $OGPROD_MIRROR)."
+    ),
 )
 @click.option(
     "--revision",
-    default="main",
-    show_default=True,
-    help="Mirror git revision or tag to read from.",
+    default=None,
+    show_default="main",
+    help="Mirror git revision or tag to read from (mirror origin only).",
 )
 @click.option(
     "--year",
@@ -115,7 +118,7 @@ def ingest(
     source: str,
     origin: str,
     mirror: str | None,
-    revision: str,
+    revision: str | None,
     years: tuple[int, ...],
     environment: str | None,
     recent: bool,

@@ -1,22 +1,29 @@
 import type { FeatureCollection } from "geojson";
-import { Layers } from "lucide-react";
+import { Layers, Waves } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
 import { useEffect, useRef, useState } from "react";
 import { pmtilesUrl } from "../lib/dataClient";
 import {
+  type BasemapMode,
   type BasemapSpec,
   buildFallbackLayers,
+  buildOceanTerrainLayers,
   buildSelectionFilter,
   buildVectorLayers,
   computeOverviewBounds,
   createDiamondSdfImage,
   FACILITY_ICON_ID,
   FALLBACK_BASEMAP,
+  findOceanInsertBeforeId,
+  getOverlayContrastForBasemap,
   getOverviewView,
   INITIAL_MAP_ZOOM,
   isLayerZoomHidden,
+  OCEAN_DEM_SOURCE_ID,
+  OCEAN_DEM_SOURCE_SPEC,
+  OCEAN_LAYER_IDS,
   PRIMARY_BASEMAP,
   shouldTriggerBasemapFallback,
 } from "../lib/mapStyle";
@@ -96,6 +103,7 @@ export function MapPane({
   const [showFields, setShowFields] = useState(true);
   const [showFacilities, setShowFacilities] = useState(true);
   const [showWells, setShowWells] = useState(true);
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>("light");
   const [mapReady, setMapReady] = useState(false);
   const [styleRevision, setStyleRevision] = useState(0);
   const [currentZoom, setCurrentZoom] = useState(INITIAL_MAP_ZOOM);
@@ -120,7 +128,7 @@ export function MapPane({
       attributionControl: false,
     });
     map.addControl(
-      new maplibregl.AttributionControl({ compact: initialWidth < 768 }),
+      new maplibregl.AttributionControl({ compact: initialWidth < 900 }),
       "bottom-right",
     );
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
@@ -373,6 +381,41 @@ export function MapPane({
     }
   }, [activeSource, showFields, showFacilities, showWells, selection, mapReady, styleRevision]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || styleRevision === 0) return;
+
+    if (basemapMode === "ocean") {
+      if (!map.getSource(OCEAN_DEM_SOURCE_ID)) {
+        map.addSource(OCEAN_DEM_SOURCE_ID, OCEAN_DEM_SOURCE_SPEC);
+      }
+      const beforeId = findOceanInsertBeforeId(map.getStyle()?.layers);
+      for (const layer of buildOceanTerrainLayers()) {
+        if (!map.getLayer(layer.id)) {
+          map.addLayer(layer, beforeId);
+        }
+      }
+    }
+
+    const oceanVisibility = basemapMode === "ocean" ? "visible" : "none";
+    for (const id of OCEAN_LAYER_IDS) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, "visibility", oceanVisibility);
+      }
+    }
+
+    const contrast = getOverlayContrastForBasemap(basemapMode);
+    if (map.getLayer("fields-fill") && map.getLayer("fields-fill")?.type === "fill") {
+      map.setPaintProperty("fields-fill", "fill-opacity", contrast.fieldFillOpacity);
+    }
+    if (map.getLayer("facilities-symbol")) {
+      map.setPaintProperty("facilities-symbol", "icon-halo-width", contrast.facilityHaloWidth);
+    }
+    if (map.getLayer("wells-circle")) {
+      map.setPaintProperty("wells-circle", "circle-stroke-width", contrast.wellStrokeWidth);
+    }
+  }, [basemapMode, mapReady, styleRevision]);
+
   const didInitialOverviewFitRef = useRef(false);
 
   useEffect(() => {
@@ -509,8 +552,32 @@ export function MapPane({
         onToggleWells={setShowWells}
       />
 
-      <MapLegend />
+      <OceanBasemapButton
+        active={basemapMode === "ocean"}
+        onToggle={() => setBasemapMode((m) => (m === "ocean" ? "light" : "ocean"))}
+      />
+
+      <MapLegend unitSystem={unitSystem} />
     </section>
+  );
+}
+
+function OceanBasemapButton({ active, onToggle }: { active: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Toggle ocean terrain basemap"
+      aria-pressed={active}
+      title={active ? "Ocean terrain: On" : "Ocean terrain: Off"}
+      onClick={onToggle}
+      className={
+        active
+          ? "absolute right-[10px] top-[78px] z-10 flex h-[29px] w-[29px] cursor-pointer items-center justify-center rounded-[4px] bg-sky-600 text-white shadow-[0_0_0_2px_rgba(0,0,0,0.1)] transition-colors hover:bg-sky-700"
+          : "absolute right-[10px] top-[78px] z-10 flex h-[29px] w-[29px] cursor-pointer items-center justify-center rounded-[4px] bg-white text-slate-700 shadow-[0_0_0_2px_rgba(0,0,0,0.1)] transition-colors hover:bg-slate-50"
+      }
+    >
+      <Waves className="h-4 w-4" />
+    </button>
   );
 }
 
@@ -581,17 +648,44 @@ function LayerTogglePanel({
   );
 }
 
-function MapLegend() {
+const MAP_LEGEND_STOPS_BPD = [
+  { bpd: 5_000, color: "#fbbf24" },
+  { bpd: 50_000, color: "#d97706" },
+  { bpd: 250_000, color: "#9a3412", suffix: "+" },
+] as const;
+
+function formatLegendThreshold(value: number): string {
+  if (value >= 1_000) {
+    const k = value / 1_000;
+    return `${k >= 10 || Math.abs(k - Math.round(k)) < 0.05 ? Math.round(k) : k.toFixed(1)}k`;
+  }
+  return String(Math.round(value / 10) * 10);
+}
+
+function MapLegend({ unitSystem }: { unitSystem: UnitSystem }) {
+  const unitLabel = unitLabelFor("oil_prod", unitSystem);
   return (
     <div className="absolute bottom-10 left-2.5 z-10 rounded-lg border border-slate-200/90 bg-white/92 px-2.5 py-1 text-[10px] text-slate-600 shadow-xs backdrop-blur-xs sm:bottom-3 sm:left-3 sm:px-3 sm:py-1.5 sm:text-[11px]">
       <div className="flex items-center gap-3">
         <span className="flex items-center gap-1">
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#fbbf24]" />
-          <span>5k</span>
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#d97706]" />
-          <span>50k</span>
-          <span className="inline-block h-2.5 w-2.5 rounded-xs bg-[#9a3412]" />
-          <span>250k+ bbl/d</span>
+          {MAP_LEGEND_STOPS_BPD.map((stop, idx) => {
+            const converted = convertRate(stop.bpd, "oil_prod", unitSystem) ?? stop.bpd;
+            const label = formatLegendThreshold(converted);
+            const isLast = idx === MAP_LEGEND_STOPS_BPD.length - 1;
+            return (
+              <span key={stop.bpd} className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block h-2.5 w-2.5 rounded-xs"
+                  style={{ backgroundColor: stop.color }}
+                />
+                <span>
+                  {label}
+                  {"suffix" in stop ? stop.suffix : ""}
+                  {isLast ? ` ${unitLabel}` : ""}
+                </span>
+              </span>
+            );
+          })}
         </span>
         <span className="hidden text-slate-300 sm:inline">|</span>
         <span className="hidden sm:inline">Click well to query HF Parquet via DuckDB-WASM</span>

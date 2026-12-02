@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { outboundEventName, selectionToPath } from "../lib/analytics";
+import { outboundEventName, sanitizeReferrer, selectionToPath } from "../lib/analytics";
 import type { EntitySelection } from "../types/data";
 
 const SITE = "https://mralbu.github.io/ogprod/";
@@ -84,5 +84,58 @@ describe("initAnalytics ad-blocker stub handling", () => {
     window.goatcounter = { count: countSpy };
     mod.trackPageview("/norway");
     expect(countSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("referrer sanitization and SPA pageview referrer clearing", () => {
+  it("strips query strings, fragments, and same-origin URLs from referrer", () => {
+    expect(sanitizeReferrer("https://news.ycombinator.com/item?id=12345#top", SITE)).toBe(
+      "https://news.ycombinator.com/item",
+    );
+    expect(sanitizeReferrer("https://mralbu.github.io/ogprod/?entity=field:brazil/X", SITE)).toBe(
+      "",
+    );
+    expect(sanitizeReferrer("", SITE)).toBe("");
+    expect(sanitizeReferrer("not-a-url", SITE)).toBe("");
+  });
+
+  it("sends sanitized initial referrer only on first pageview and clears referrer thereafter", async () => {
+    vi.resetModules();
+    document.head.innerHTML = "";
+    const appendSpy = vi.spyOn(document.head, "appendChild").mockImplementation((node) => node);
+    const countSpy = vi.fn();
+    window.goatcounter = { count: countSpy };
+    Object.defineProperty(document, "referrer", {
+      configurable: true,
+      value: "https://example.org/post?utm_source=secret&token=abc",
+    });
+
+    try {
+      const mod = await import("../lib/analytics");
+      mod._resetAnalyticsForTests();
+      mod.initAnalytics("https://example.goatcounter.com/count");
+
+      mod.trackPageview("/brazil");
+      mod.trackPageview("/brazil/field/BUZIOS");
+      mod.trackEvent("export/csv");
+
+      expect(countSpy).toHaveBeenCalledTimes(3);
+      expect(countSpy).toHaveBeenNthCalledWith(1, {
+        path: "/brazil",
+        referrer: "https://example.org/post",
+      });
+      expect(countSpy).toHaveBeenNthCalledWith(2, {
+        path: "/brazil/field/BUZIOS",
+        referrer: "",
+      });
+      expect(countSpy).toHaveBeenNthCalledWith(3, {
+        path: "export/csv",
+        title: "export/csv",
+        referrer: "",
+        event: true,
+      });
+    } finally {
+      appendSpy.mockRestore();
+    }
   });
 });

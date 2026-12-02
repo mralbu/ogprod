@@ -12,13 +12,14 @@ from xml.sax.saxutils import escape
 import geopandas as gpd
 import httpx2
 import numpy as np
+import pandas as pd
 import pytest
 import shapely
 from hypothesis import given
 from hypothesis import strategies as st
 
 from ogprod import audit, export_web, schema, sources, store, units
-from ogprod.sources import us_ak
+from ogprod.sources import base, us_ak
 
 _CONTENT_TYPES_XML = (
     '<?xml version="1.0" encoding="UTF-8"?>'
@@ -776,9 +777,17 @@ def test_end_to_end_ingest_audit_and_export_web(tmp_path: Path) -> None:
         if url.endswith("wells.zip"):
             return httpx2.Response(200, content=wells_zip, request=req)
         if "Unit_Boundary_Current_" in url:
-            return httpx2.Response(200, text=units_json, request=req)
+            if "resultOffset=0" in url:
+                return httpx2.Response(200, text=units_json, request=req)
+            return httpx2.Response(
+                200, json={"type": "FeatureCollection", "features": []}, request=req
+            )
         if "Participating_Area_Boundary_Current" in url:
-            return httpx2.Response(200, text=pa_json, request=req)
+            if "resultOffset=0" in url:
+                return httpx2.Response(200, text=pa_json, request=req)
+            return httpx2.Response(
+                200, json={"type": "FeatureCollection", "features": []}, request=req
+            )
         raise AssertionError(f"unexpected URL: {url}")
 
     data_root = tmp_path / "data"
@@ -871,7 +880,9 @@ def test_us_ak_ngl_environment_exact_wells_member_and_arcgis_pagination(tmp_path
                 request=req,
             )
         if "Participating_Area_Boundary_Current" in url:
-            return httpx2.Response(200, json=pa_payload, request=req)
+            return httpx2.Response(
+                200, json={**pa_payload, "exceededTransferLimit": False}, request=req
+            )
         if url.endswith("wells.zip"):
             return httpx2.Response(200, content=wells_bytes, request=req)
         raise AssertionError(f"unexpected URL: {url}")
@@ -899,3 +910,187 @@ def test_us_ak_post2000_bundle_cleanup_and_env_filter(tmp_path: Path) -> None:
     ):
         us_ak._bundle_post2000_zips(client, dest)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_us_ak_recent_bundle_drops_pre2000_and_preserves_store_history(tmp_path: Path) -> None:
+    """Post-2000 --recent bundle must not overwrite pre-2000 well production with injection-only."""
+    seed = base.build_production_table(
+        source="us-ak",
+        entity_type=schema.EntityType.WELL,
+        entity_id=pd.Series(["50029199500000"]),
+        entity_name=pd.Series(["OLD WELL 95"]),
+        period=pd.Series([date(1995, 6, 1)]),
+        field_id=pd.Series(["PRUDHOE BAY"]),
+        field_name=pd.Series(["Prudhoe Bay"]),
+        basin=pd.Series(["North Slope"]),
+        region=pd.Series(["Alaska"]),
+        environment=pd.Series(["onshore"]),
+        rates={
+            "oil_prod": pd.Series([500.0]),
+            "gas_prod": pd.Series([20.0]),
+            "water_prod": pd.Series([50.0]),
+            "water_inj": pd.Series([100.0]),
+            "gas_inj": pd.Series([5.0]),
+        },
+    )
+    data_root = tmp_path / "data"
+    store.write_production(seed, root=data_root)
+
+    inj_headers = [
+        "Api",
+        "WellName",
+        "OperatorName",
+        "AreaName",
+        "FieldName",
+        "ReportDate",
+        "LiquidVolume",
+        "GasVolume",
+    ]
+    inj_rows: list[list[object]] = [
+        [
+            "50029199500000",
+            "OLD WELL 95",
+            "OP",
+            "ARCTIC SLOPE",
+            "PRUDHOE BAY",
+            "6/1/1995 12:00:00 AM",
+            "3000",
+            "150",
+        ],
+        [
+            "50029200040000",
+            "PBU INJ-04",
+            "OP",
+            "ARCTIC SLOPE",
+            "PRUDHOE BAY",
+            "2/1/2024 12:00:00 AM",
+            "29000",
+            "0",
+        ],
+    ]
+    ngl_headers = ["OperatorName", "AreaName", "FieldName", "ReportDate", "NglProduced"]
+    ngl_rows: list[list[object]] = [
+        ["OP", "North Slope", "PRUDHOE BAY", "6/1/1995 12:00:00 AM", "900"],
+        ["OP", "North Slope", "PRUDHOE BAY", "2/1/2024 12:00:00 AM", "29000"],
+    ]
+
+    prod_zip = _make_zip_bytes({"wellproductionpost2000.xlsx": _sample_prod_xlsx()})
+    inj_zip = _make_zip_bytes({"wellinjection.xlsx": _make_xlsx_bytes(inj_headers, inj_rows)})
+    ngl_zip = _make_zip_bytes({"naturalgasliquid.xlsx": _make_xlsx_bytes(ngl_headers, ngl_rows)})
+    wells_zip = _make_zip_bytes({"wells.xlsx": _sample_wells_xlsx()})
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        url = str(req.url)
+        if url.endswith("wellproductionpost2000.zip"):
+            return httpx2.Response(200, content=prod_zip, request=req)
+        if url.endswith("wellinjection.zip"):
+            return httpx2.Response(200, content=inj_zip, request=req)
+        if url.endswith("naturalgasliquid.zip"):
+            return httpx2.Response(200, content=ngl_zip, request=req)
+        if url.endswith("wells.zip"):
+            return httpx2.Response(200, content=wells_zip, request=req)
+        raise AssertionError(f"unexpected URL: {url}")
+
+    db = store.Store(data_root)
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as client:
+        summary = db.ingest(
+            "us-ak",
+            origin="publisher",
+            recent=True,
+            refresh=True,
+            geo_layers=False,
+            client=client,
+        )
+
+    assert all("year=1995" not in str(p) for p in summary.partitions)
+    hist = db.production(source="us-ak", start="1995-01", end="1995-12")
+    assert len(hist) == 1
+    assert hist.iloc[0]["oil_prod"] == pytest.approx(500.0)
+    assert hist.iloc[0]["gas_prod"] == pytest.approx(20.0)
+    assert hist.iloc[0]["water_prod"] == pytest.approx(50.0)
+    assert hist.iloc[0]["water_inj"] == pytest.approx(100.0)
+    assert hist.iloc[0]["gas_inj"] == pytest.approx(5.0)
+
+    # Full-history DataMinerAll (with wellproductionpre2000) and standalone injection keep 1995.
+    all_bundle = _make_zip_bytes(
+        {
+            "wellproductionpre2000.xlsx": _make_xlsx_bytes(
+                [
+                    "Api",
+                    "WellName",
+                    "OperatorName",
+                    "AreaName",
+                    "FieldName",
+                    "ReportDate",
+                    "OilProduced",
+                    "GasProduced",
+                    "WaterProduced",
+                ],
+                [
+                    [
+                        "50029199500000",
+                        "OLD WELL 95",
+                        "OP",
+                        "ARCTIC SLOPE",
+                        "PRUDHOE BAY",
+                        "6/1/1995 12:00:00 AM",
+                        "15000",
+                        "0",
+                        "0",
+                    ]
+                ],
+            ),
+            "wellproductionpost2000.xlsx": _sample_prod_xlsx(),
+            "wellinjection.xlsx": _make_xlsx_bytes(inj_headers, inj_rows),
+        }
+    )
+    all_df = us_ak.parse_production(io.BytesIO(all_bundle)).to_pandas()
+    assert date(1995, 6, 1) in set(all_df["period"])
+
+    standalone_inj = us_ak.parse_production(io.BytesIO(_make_xlsx_bytes(inj_headers, inj_rows)))
+    assert date(1995, 6, 1) in set(standalone_inj.to_pandas()["period"])
+
+
+def test_us_ak_preserves_missing_water_as_null_not_zero() -> None:
+    headers = [
+        "Api",
+        "WellName",
+        "OperatorName",
+        "AreaName",
+        "FieldName",
+        "ReportDate",
+        "OilProduced",
+        "GasProduced",
+        "WaterProduced",
+    ]
+    rows: list[list[object]] = [
+        # Missing water cell must stay NULL (NaN), whereas explicit "0" stays 0.0.
+        [
+            "50029200010000",
+            "WELL MISSING WATER",
+            "OP",
+            "ARCTIC SLOPE",
+            "PRUDHOE BAY",
+            "1/1/2025 12:00:00 AM",
+            "3100",
+            None,
+            None,
+        ],
+        [
+            "50029200020000",
+            "WELL ZERO WATER",
+            "OP",
+            "ARCTIC SLOPE",
+            "PRUDHOE BAY",
+            "1/1/2025 12:00:00 AM",
+            "3100",
+            "0",
+            "0",
+        ],
+    ]
+    df = us_ak.parse_production(io.BytesIO(_make_xlsx_bytes(headers, rows))).to_pandas()
+    by_id = df.set_index("entity_id")
+    assert pd.isna(by_id.loc["50029200010000", "water_prod"])
+    assert pd.isna(by_id.loc["50029200010000", "gas_prod"])
+    assert float(by_id.loc["50029200020000", "water_prod"]) == 0.0
+    assert float(by_id.loc["50029200020000", "gas_prod"]) == 0.0

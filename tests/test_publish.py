@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 import shapely
 
-from ogprod import MirrorError, Store, mirror, schema
+from ogprod import MirrorError, Store, mirror, schema, sources
 from ogprod.sources import base
 from ogprod.store import write_geo, write_production
 from scripts import ci_refresh, publish_mirror
@@ -54,6 +54,7 @@ class FakeHfApi:
         self.tmp_dir = tmp_dir
         self.commits: list[dict[str, Any]] = []
         self.tags: list[str] = []
+        self.tag_calls: list[dict[str, Any]] = []
 
     def repo_info(self, *, repo_id: str, repo_type: str) -> Any:
         del repo_id, repo_type
@@ -82,11 +83,18 @@ class FakeHfApi:
     def create_commit(self, **kwargs: Any) -> Any:
         self.commits.append(kwargs)
         return type(
-            "CommitInfo", (), {"commit_url": "https://huggingface.co/datasets/x/commit/1"}
+            "CommitInfo",
+            (),
+            {
+                "commit_url": "https://huggingface.co/datasets/x/commit/1",
+                "oid": "0123456789abcdef0123456789abcdef01234567",
+            },
         )()
 
     def create_tag(self, *, tag: str, **kwargs: Any) -> None:
-        del kwargs
+        self.tag_calls.append({"tag": tag, **kwargs})
+        if tag in self.tags and not kwargs.get("exist_ok", False):
+            raise RuntimeError(f"tag {tag!r} already exists")
         self.tags.append(tag)
 
 
@@ -247,11 +255,13 @@ def test_publish_sanity_gate_blocks_drops_and_force_overrides(tmp_path: Path) ->
 
 def test_publish_prune_legacy_cuts_over_v1_to_v2(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
-    _populate_store(
-        data_dir,
-        source="norway",
-        rows=[("F1", date(2026, 1, 1), 1000.0)],
-    )
+    for src in sources.available():
+        _populate_store(
+            data_dir,
+            source=src,
+            rows=[("F1", date(2026, 1, 1), 1000.0)],
+            geo_count=1,
+        )
     v1_manifest = {"schema_version": 1, "sources": {"anp": {}, "sodir": {}}}
     legacy_files = [
         ".gitattributes",
@@ -292,6 +302,94 @@ def test_publish_prune_legacy_cuts_over_v1_to_v2(tmp_path: Path) -> None:
     assert "README.md" in added_paths
     assert "LICENSE" in added_paths
     assert "manifest.json" in added_paths
+
+
+def test_prune_legacy_rejects_partial_store_and_preserves_v2_baseline(tmp_path: Path) -> None:
+    # 1. Partial local store (missing registered sources) is rejected before any commit.
+    partial_dir = tmp_path / "partial"
+    _populate_store(partial_dir, source="norway", rows=[("F1", date(2026, 1, 1), 1000.0)])
+    remote_v2 = mirror.merge_mirror_manifest(
+        None,
+        {
+            "brazil": {
+                "production": {
+                    "2025": {
+                        "path": "production/source=brazil/year=2025/data.parquet",
+                        "sha256": "deadbeef",
+                        "bytes": 100,
+                        "rows": 10,
+                        "sum_rates": {"oil_prod": 500.0},
+                    }
+                },
+                "geo": {},
+            }
+        },
+    )
+    partial_api = FakeHfApi(manifest=remote_v2, tmp_dir=tmp_path)
+    with pytest.raises(ValueError, match="all registered sources"):
+        publish_mirror.publish_store(
+            data_dir=partial_dir,
+            repo_id="mralbu/ogprod",
+            prune_legacy=True,
+            api=partial_api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+    assert partial_api.commits == []
+
+    # 2. --prune-legacy combined with selected_years is rejected.
+    with pytest.raises(ValueError, match="selected_years"):
+        publish_mirror.publish_store(
+            data_dir=partial_dir,
+            repo_id="mralbu/ogprod",
+            selected_years=[2026],
+            prune_legacy=True,
+            api=partial_api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+
+    # 3. Full registered sources locally, but missing a remote v2 historical year -> rejected.
+    full_dir = tmp_path / "full"
+    for src in sources.available():
+        _populate_store(
+            full_dir,
+            source=src,
+            rows=[("F1", date(2026, 1, 1), 1000.0)],
+            geo_count=2,
+        )
+    local_scanned = publish_mirror.scan_local_store(full_dir / "store")
+    remote_with_hist = mirror.merge_mirror_manifest(None, local_scanned)
+    remote_with_hist["sources"]["norway"]["production"]["2025"] = {
+        "path": "production/source=norway/year=2025/data.parquet",
+        "sha256": "hist2025",
+        "bytes": 200,
+        "rows": 5,
+        "sum_rates": {"oil_prod": 500.0},
+    }
+    hist_api = FakeHfApi(manifest=remote_with_hist, tmp_dir=tmp_path)
+    with pytest.raises(ValueError, match="norway/2025"):
+        publish_mirror.publish_store(
+            data_dir=full_dir,
+            repo_id="mralbu/ogprod",
+            prune_legacy=True,
+            api=hist_api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+    assert hist_api.commits == []
+
+    # 4. Full store against a v2 remote enforces the sanity gate baseline even with prune_legacy.
+    remote_drop = mirror.merge_mirror_manifest(None, local_scanned)
+    remote_drop["sources"]["norway"]["production"]["2026"]["sha256"] = "old-sha"
+    remote_drop["sources"]["norway"]["production"]["2026"]["rows"] = 100
+    drop_api = FakeHfApi(manifest=remote_drop, tmp_dir=tmp_path)
+    with pytest.raises(publish_mirror.SanityGateError, match="row count dropped"):
+        publish_mirror.publish_store(
+            data_dir=full_dir,
+            repo_id="mralbu/ogprod",
+            prune_legacy=True,
+            api=drop_api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+    assert drop_api.commits == []
 
 
 def test_dataset_card_uses_multi_source_license_and_attributions() -> None:
@@ -418,6 +516,10 @@ def test_ci_refresh_isolates_failing_source_and_publishes_healthy(tmp_path: Path
                 {"production_rows": 5, "partitions": (tmp_path / "p.parquet",), "geo_counts": {}},
             )()
 
+        def audit(self, **kwargs: Any) -> Any:
+            del kwargs
+            return type("Report", (), {"findings": ()})()
+
     def fake_publish(**kwargs: Any) -> publish_mirror.PublishResult:
         published_calls.append(kwargs)
         return publish_mirror.PublishResult(
@@ -455,6 +557,10 @@ def test_ci_refresh_isolates_sanity_gate_failure(
                 (),
                 {"production_rows": 5, "partitions": (tmp_path / "p.parquet",), "geo_counts": {}},
             )()
+
+        def audit(self, **kwargs: Any) -> Any:
+            del kwargs
+            return type("Report", (), {"findings": ()})()
 
     def fake_publish(**kwargs: Any) -> publish_mirror.PublishResult:
         selected = list(kwargs["selected_sources"])
@@ -637,6 +743,10 @@ def test_prune_legacy_guards_in_publish_and_ci_refresh(tmp_path: Path) -> None:
                 {"production_rows": 5, "partitions": (tmp_path / "p.parquet",), "geo_counts": {}},
             )()
 
+        def audit(self, **kwargs: Any) -> Any:
+            del kwargs
+            return type("Report", (), {"findings": ()})()
+
     with pytest.raises(ValueError, match="refusing to publish with --prune-legacy"):
         ci_refresh.run_refresh(
             list(ci_refresh.sources.available()),
@@ -715,3 +825,254 @@ def test_publish_store_card_diff_412_retry_and_changed_before_tag(
     assert len(flaky_api.commits) == 1
     assert flaky_api.commits[0]["parent_commit"] == "head-rebased"
     assert "changed=true" in gh_out.read_text(encoding="utf-8")
+
+
+def test_publish_selected_years_and_ci_refresh_recent_years(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _populate_store(
+        data_dir,
+        source="norway",
+        rows=[("F1", date(1995, 1, 1), 10.0), ("F1", date(2026, 1, 1), 1000.0)],
+    )
+    remote = mirror.merge_mirror_manifest(
+        None,
+        {
+            "norway": {
+                "production": {
+                    "1995": {
+                        "path": "production/source=norway/year=1995/data.parquet",
+                        "sha256": "remote-1995",
+                        "bytes": 999,
+                        "rows": 500,
+                        "sum_rates": {"oil_prod": 50_000.0},
+                    }
+                },
+                "geo": {},
+            }
+        },
+    )
+    api = FakeHfApi(sha="head-yr", manifest=remote, tmp_dir=tmp_path)
+    res = publish_mirror.publish_store(
+        data_dir=data_dir,
+        repo_id="mralbu/ogprod",
+        selected_years=[2025, 2026],
+        api=api,
+        operation_classes=(FakeAdd, FakeDelete),
+    )
+    assert res.changed is True
+    added_paths = {
+        op.path_in_repo for op in api.commits[0]["operations"] if isinstance(op, FakeAdd)
+    }
+    assert "production/source=norway/year=2026/data.parquet" in added_paths
+    assert "production/source=norway/year=1995/data.parquet" not in added_paths
+
+    manifest_op = next(
+        op for op in api.commits[0]["operations"] if op.path_in_repo == "manifest.json"
+    )
+    pushed_manifest = json.loads(manifest_op.path_or_fileobj.decode("utf-8"))
+    assert pushed_manifest["sources"]["norway"]["production"]["1995"]["rows"] == 500
+    assert pushed_manifest["sources"]["norway"]["production"]["2026"]["rows"] == 1
+
+    assert publish_mirror._parse_year_filter(None) is None
+    assert publish_mirror._parse_year_filter(" 2025 , 2026,2025 ") == [2025, 2026]
+    with pytest.raises(ValueError, match="at least one integer year"):
+        publish_mirror._parse_year_filter(" , ")
+    with pytest.raises(ValueError, match="invalid year"):
+        publish_mirror._parse_year_filter("2025,abc")
+
+    # ci_refresh limits publish to [current_year - 1, current_year] only when recent=True.
+    class StubStore(Store):
+        def ingest(self, source: str, **kwargs: Any) -> Any:
+            del source, kwargs
+            return type(
+                "Summary",
+                (),
+                {"production_rows": 1, "partitions": (tmp_path / "p.parquet",), "geo_counts": {}},
+            )()
+
+        def audit(self, **kwargs: Any) -> Any:
+            del kwargs
+            return type("Report", (), {"findings": ()})()
+
+    calls: list[list[int] | None] = []
+
+    def fake_publish(**kwargs: Any) -> publish_mirror.PublishResult:
+        calls.append(kwargs.get("selected_years"))
+        return publish_mirror.PublishResult(
+            repo_id="mralbu/ogprod", changed=True, uploaded=1, skipped=0, deleted=0
+        )
+
+    ci_refresh.run_refresh(
+        ["norway"], data_dir=tmp_path, recent=True, db=StubStore(tmp_path), publish_fn=fake_publish
+    )
+    ci_refresh.run_refresh(
+        ["norway"], data_dir=tmp_path, recent=False, db=StubStore(tmp_path), publish_fn=fake_publish
+    )
+    current_year = datetime.now(tz=UTC).year
+    assert calls == [[current_year - 1, current_year], None]
+
+
+def test_publish_force_sources_overrides_only_named_source(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _populate_store(data_dir, source="norway", rows=[("F1", date(2026, 1, 1), 100.0)], geo_count=1)
+    _populate_store(data_dir, source="mexico", rows=[("F1", date(2026, 1, 1), 100.0)], geo_count=1)
+    remote = mirror.merge_mirror_manifest(
+        None,
+        {
+            "norway": {
+                "production": {
+                    "2026": {
+                        "path": "production/source=norway/year=2026/data.parquet",
+                        "sha256": "old-no",
+                        "bytes": 500,
+                        "rows": 100,
+                        "sum_rates": {"oil_prod": 5000.0},
+                    }
+                },
+                "geo": {},
+            },
+            "mexico": {
+                "production": {
+                    "2026": {
+                        "path": "production/source=mexico/year=2026/data.parquet",
+                        "sha256": "old-mx",
+                        "bytes": 500,
+                        "rows": 100,
+                        "sum_rates": {"oil_prod": 5000.0},
+                    }
+                },
+                "geo": {},
+            },
+        },
+    )
+    api = FakeHfApi(manifest=remote, tmp_dir=tmp_path)
+
+    # Forcing only norway still blocks mexico's sanity-gate drop.
+    with pytest.raises(publish_mirror.SanityGateError) as exc_info:
+        publish_mirror.publish_store(
+            data_dir=data_dir,
+            repo_id="mralbu/ogprod",
+            force_sources=["norway"],
+            api=api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+    assert exc_info.value.failed_sources == ("mexico",)
+
+    # Forcing both allows the dry run; unknown force_sources fails loud before HF calls.
+    dry = publish_mirror.publish_store(
+        data_dir=data_dir,
+        repo_id="mralbu/ogprod",
+        force_sources=["norway", "mexico"],
+        dry_run=True,
+        api=api,
+        operation_classes=(FakeAdd, FakeDelete),
+    )
+    assert dry.changed is True
+    with pytest.raises(ValueError, match="force_sources"):
+        publish_mirror.publish_store(
+            data_dir=data_dir,
+            repo_id="mralbu/ogprod",
+            force_sources=["bogus-source"],
+            api=api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+
+
+def test_publish_emits_commit_oid_and_forbids_silent_tag_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_out = tmp_path / "gh_out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    data_dir = tmp_path / "data"
+    _populate_store(data_dir, source="norway", rows=[("F1", date(2026, 1, 1), 1000.0)])
+
+    api = FakeHfApi(sha="head-1", manifest=None, tmp_dir=tmp_path)
+    res = publish_mirror.publish_store(
+        data_dir=data_dir,
+        repo_id="mralbu/ogprod",
+        tag="v2-2026-02",
+        api=api,
+        operation_classes=(FakeAdd, FakeDelete),
+    )
+    assert res.commit_oid == "0123456789abcdef0123456789abcdef01234567"
+    assert api.tag_calls[-1]["exist_ok"] is False
+    out_text = gh_out.read_text(encoding="utf-8")
+    assert "changed=true\n" in out_text
+    assert "commit_oid=0123456789abcdef0123456789abcdef01234567\n" in out_text
+
+    # Reusing the same tag on a second commit must fail loudly instead of leaving it on old SHA.
+    _populate_store(
+        data_dir,
+        source="norway",
+        rows=[("F1", date(2026, 1, 1), 1000.0), ("F2", date(2026, 1, 1), 500.0)],
+    )
+    with pytest.raises(RuntimeError, match="already exists"):
+        publish_mirror.publish_store(
+            data_dir=data_dir,
+            repo_id="mralbu/ogprod",
+            tag="v2-2026-02",
+            api=api,
+            operation_classes=(FakeAdd, FakeDelete),
+        )
+
+
+def test_ci_refresh_two_phase_state_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh_out = tmp_path / "gh_phase_out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
+    state_file = tmp_path / "state.json"
+
+    monkeypatch.setattr(
+        ci_refresh,
+        "ingest_sources",
+        lambda *args, **kwargs: (["norway"], {"mexico": "RuntimeError: down"}, [2025, 2026]),
+    )
+    assert (
+        ci_refresh.main(
+            [
+                "--phase",
+                "ingest",
+                "--sources",
+                "norway,mexico",
+                "--data-dir",
+                str(tmp_path),
+                "--state-file",
+                str(state_file),
+            ]
+        )
+        == 0
+    )
+    assert state_file.exists()
+
+    published: list[dict[str, Any]] = []
+
+    def fake_publish(**kwargs: Any) -> publish_mirror.PublishResult:
+        published.append(kwargs)
+        return publish_mirror.PublishResult(
+            repo_id="mralbu/ogprod",
+            changed=True,
+            uploaded=1,
+            skipped=0,
+            deleted=0,
+            commit_oid="fedcba9876543210fedcba9876543210fedcba98",
+        )
+
+    monkeypatch.setattr(publish_mirror, "publish_store", fake_publish)
+    rc = ci_refresh.main(
+        [
+            "--phase",
+            "publish",
+            "--data-dir",
+            str(tmp_path),
+            "--state-file",
+            str(state_file),
+        ]
+    )
+    assert rc == 1
+    assert len(published) == 1
+    assert published[0]["selected_sources"] == ["norway"]
+    assert published[0]["selected_years"] == [2025, 2026]
+    out_text = gh_out.read_text(encoding="utf-8")
+    assert "succeeded=norway\n" in out_text
+    assert "failed=mexico\n" in out_text

@@ -18,7 +18,7 @@ import geopandas as gpd
 import pandas as pd
 import pyarrow.parquet as pq
 
-from ogprod import schema, store
+from ogprod import schema, sources, store
 
 type Severity = Literal["error", "warning"]
 
@@ -92,9 +92,7 @@ def _month_index(d: date) -> int:
     return d.year * 12 + d.month
 
 
-def _discover_store_sources(root: Path, source: str | None) -> list[str]:
-    if source is not None:
-        return [store._validate_source_segment(source)]
+def _present_store_sources(root: Path) -> list[str]:
     found: set[str] = set()
     prod_root = store.store_dir(root) / "production"
     if prod_root.exists():
@@ -108,6 +106,19 @@ def _discover_store_sources(root: Path, source: str | None) -> list[str]:
                 for path in kind_dir.glob("*.parquet"):
                     found.add(path.stem)
     return sorted(found)
+
+
+def _discover_store_sources(root: Path, source: str | None) -> list[str]:
+    present = _present_store_sources(root)
+    if source is None:
+        return present
+    clean = store._validate_source_segment(source)
+    if clean not in present:
+        known = set(sources.available())
+        if clean not in known:
+            raise ValueError(f"unknown source {clean!r}; available: {sorted(known)}")
+        raise ValueError(f"source {clean!r} has no data in store {root}")
+    return [clean]
 
 
 def _audit_one_partition(path: Path, src: str, year: int) -> list[AuditFinding]:

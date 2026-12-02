@@ -13,6 +13,8 @@ export const INITIAL_MAP_ZOOM = 2.1;
 export const MOBILE_OVERVIEW_ZOOM = 1.0;
 export const FACILITY_ICON_ID = "facility-diamond";
 
+export type BasemapMode = "light" | "ocean";
+
 export interface BasemapSpec {
   id: "openfreemap" | "versatiles";
   styleUrl: string;
@@ -31,7 +33,120 @@ export const FALLBACK_BASEMAP: BasemapSpec = {
   labelFont: ["noto_sans_regular"],
 };
 
-const DATA_SOURCE_IDS = new Set(["ogprod", "fields-fallback", "facilities-fallback"]);
+export const OCEAN_DEM_SOURCE_ID = "seascape-dem";
+export const OCEAN_RELIEF_LAYER_ID = "ocean-bathymetry-relief";
+export const OCEAN_HILLSHADE_LAYER_ID = "ocean-bathymetry-hillshade";
+export const OCEAN_LAYER_IDS = [OCEAN_RELIEF_LAYER_ID, OCEAN_HILLSHADE_LAYER_ID] as const;
+
+export const OCEAN_DEM_SOURCE_SPEC: maplibregl.RasterDEMSourceSpecification = {
+  type: "raster-dem",
+  url: "https://tiles.openwaters.io/seascape/raster.json",
+  encoding: "terrarium",
+  tileSize: 512,
+};
+
+/**
+ * Bathymetry color-relief + hillshade layers for the "ocean" basemap mode.
+ * Seascape Terrarium DEM encodes depth as v < 0 (metres below datum),
+ * 0 = water of unknown depth, 1 = drying foreshore, 2 = land (mapped to transparent).
+ */
+export function buildOceanTerrainLayers(): maplibregl.LayerSpecification[] {
+  return [
+    {
+      id: OCEAN_RELIEF_LAYER_ID,
+      type: "color-relief",
+      source: OCEAN_DEM_SOURCE_ID,
+      paint: {
+        "color-relief-color": [
+          "interpolate",
+          ["linear"],
+          ["elevation"],
+          -7500,
+          "#123659",
+          -5000,
+          "#1e4d78",
+          -3500,
+          "#2d6492",
+          -2000,
+          "#427eab",
+          -1000,
+          "#5c99c2",
+          -300,
+          "#83b9d8",
+          -100,
+          "#a8d2e8",
+          -20,
+          "#c4e3f2",
+          -0.01,
+          "#d4ecf7",
+          0,
+          "#b6d8eb",
+          0.5,
+          "#cbe5f2",
+          1.5,
+          "rgba(0, 0, 0, 0)",
+        ],
+        "color-relief-opacity": 0.92,
+      },
+    },
+    {
+      id: OCEAN_HILLSHADE_LAYER_ID,
+      type: "hillshade",
+      source: OCEAN_DEM_SOURCE_ID,
+      paint: {
+        "hillshade-exaggeration": 0.45,
+        "hillshade-illumination-direction": 315,
+        "hillshade-shadow-color": "rgba(10, 30, 58, 0.42)",
+        "hillshade-highlight-color": "rgba(230, 246, 255, 0.28)",
+        "hillshade-accent-color": "rgba(15, 45, 80, 0.22)",
+      },
+    },
+  ];
+}
+
+const WATER_FILL_LAYER_IDS = new Set(["water", "water-ocean"]);
+
+/**
+ * Find the first style layer immediately above the basemap's ocean/water fill so
+ * bathymetry sits over water but beneath landcover, borders, labels, and ogprod data.
+ */
+export function findOceanInsertBeforeId(
+  styleLayers: readonly { id: string }[] | undefined,
+): string | undefined {
+  if (!styleLayers?.length) return undefined;
+  for (let i = 0; i < styleLayers.length; i++) {
+    if (WATER_FILL_LAYER_IDS.has(styleLayers[i].id)) {
+      return styleLayers[i + 1]?.id;
+    }
+  }
+  return styleLayers.find((l) => l.id === "fields-fill")?.id;
+}
+
+export function getOverlayContrastForBasemap(mode: BasemapMode): {
+  fieldFillOpacity: number;
+  facilityHaloWidth: number;
+  wellStrokeWidth: number;
+} {
+  if (mode === "ocean") {
+    return {
+      fieldFillOpacity: 0.62,
+      facilityHaloWidth: 1.8,
+      wellStrokeWidth: 1.1,
+    };
+  }
+  return {
+    fieldFillOpacity: 0.48,
+    facilityHaloWidth: 1.4,
+    wellStrokeWidth: 0.8,
+  };
+}
+
+const NON_FALLBACK_SOURCE_IDS = new Set([
+  "ogprod",
+  "fields-fallback",
+  "facilities-fallback",
+  OCEAN_DEM_SOURCE_ID,
+]);
 const OPENFREEMAP_SOURCE_IDS = new Set(["openmaptiles", "ne2_shaded"]);
 
 export interface MapErrorLike {
@@ -52,7 +167,7 @@ export function shouldTriggerBasemapFallback(
   if (errName === "AbortError" || /\babort(ed)?\b/i.test(errMsg)) {
     return false;
   }
-  if (event.sourceId && DATA_SOURCE_IDS.has(event.sourceId)) {
+  if (event.sourceId && NON_FALLBACK_SOURCE_IDS.has(event.sourceId)) {
     return false;
   }
   if (event.sourceId && OPENFREEMAP_SOURCE_IDS.has(event.sourceId)) {

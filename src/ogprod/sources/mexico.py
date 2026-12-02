@@ -589,8 +589,10 @@ class Mexico(base.Source):
     ) -> list[base.RemoteFile]:
         """Return SENER SIH's ``PRODUCCION_CAMPOS.csv`` full-history field production CSV.
 
-        Well-level ``PRODUCCION_POZOS.zip`` (~155 MB) is also supported by
-        ``parse_production`` when passed via ``files=``.
+        Well-level ``PRODUCCION_POZOS.zip`` (~155 MB) can be parsed standalone via
+        ``parse_production`` or ingested into a separate store; mixing it into a
+        store that already holds ``PRODUCCION_CAMPOS.csv`` field rows is rejected
+        so country and basin rollups cannot double-count.
         """
         del client, year, recent
         base.normalize_environment_filter(environment, self.name)

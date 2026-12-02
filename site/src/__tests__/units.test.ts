@@ -3,8 +3,11 @@ import {
   computeGor,
   computeSeriesValue,
   computeWaterCut,
+  convertCumOil,
   convertRate,
+  cumOilUnitLabel,
   formatCompactNumber,
+  formatCumOil,
   formatPercent,
   M3_PER_BBL,
   M3_PER_SCF,
@@ -99,5 +102,17 @@ describe("unit conversions", () => {
     expect(formatCompactNumber(null)).toBe("—");
     expect(formatPercent(0.8234)).toBe("82.3%");
     expect(formatPercent(undefined)).toBe("—");
+  });
+
+  it("converts and formats cumulative oil according to unit system", () => {
+    expect(cumOilUnitLabel("oilfield_e3m3")).toBe("MMbbl");
+    expect(cumOilUnitLabel("oilfield_mmcf")).toBe("MMbbl");
+    expect(cumOilUnitLabel("metric_m3")).toBe("Mm³");
+    expect(convertCumOil(100, "oilfield_e3m3")).toBe(100);
+    expect(convertCumOil(100, "metric_m3")).toBeCloseTo(100 * M3_PER_BBL, 6);
+    expect(formatCumOil(100, "oilfield_e3m3")).toBe("100.0 MMbbl");
+    expect(formatCumOil(100, "metric_m3")).toBe("15.9 Mm³");
+    expect(formatCumOil(100, "metric_m3", true)).toBe("15.9M");
+    expect(formatCumOil(null, "metric_m3")).toBe("—");
   });
 });

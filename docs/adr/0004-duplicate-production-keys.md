@@ -50,6 +50,11 @@ one row for a key, for different reasons.
   last row when duplicate dates appear, and monthly oil aggregation sums rates across
   `(entity_id, field_id, facility_id, period)` whenever multiple CSV columns map to the
   same `facility_id`.
+- **United Kingdom (`uk`)** (`_aggregate_pprs_duplicates`): when field-key aliasing maps
+  two PPRS reporting sub-entries sharing the same `UNITNAME` (e.g. `SATURN (ATLAS,
+  HYPERION, RHEA)` and `SATURN (ANNABEL)`) onto the same `(entity_id, field_id, period)`,
+  rates are summed (preserving `NULL` when all inputs are `NULL`) and metadata comes from
+  the dominant producing row.
 
 ## Consequences
 

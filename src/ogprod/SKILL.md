@@ -9,16 +9,17 @@ description: >-
 
 Public oil & gas production data pipeline and geospatial store.
 
-Install with `uv tool install ogprod` (or, inside the project, run it as
-`uv run ogprod`). `ogprod --help` and `ogprod COMMAND --help`
-list every option.
+Install with `uv tool install git+https://github.com/mralbu/ogprod` (or run
+without installing via `uvx --from git+https://github.com/mralbu/ogprod ogprod`,
+or inside the project as `uv run ogprod`). `ogprod --help` and
+`ogprod COMMAND --help` list every option.
 
 ## Commands
 
 | Command | Description |
 |---|---|
 | `sources` | List registered data source connectors |
-| `ingest SOURCE [OPTIONS]` | Sync pre-built Parquet from the Hugging Face mirror (`--origin mirror`, default) or fetch live from regulator portals (`--origin publisher`). Supports repeatable `--year`, `--mirror`, `--revision`, `--environment`, `--recent`, `--refresh`, `--no-geo`, `--keep-raw`, `--files`, `--data-dir` |
+| `ingest SOURCE [OPTIONS]` | Sync pre-built Parquet from the Hugging Face mirror (`--origin mirror`, default; supports `--mirror`, `--revision`) or fetch live from regulator portals (`--origin publisher`; supports `--environment`, `--recent`, `--keep-raw`). Also supports repeatable `--year`, `--refresh`, `--no-geo`, `--files`, `--data-dir` |
 | `coverage [--data-dir DIR]` | Summarize stored production rows, periods, and geo counts per source |
 | `audit [OPTIONS]` | Audit stored Parquet and GeoParquet tables for continuity, zero-hydrocarbon months, staleness, join coverage, and geo hygiene. Supports `--source`, `--stale-months`, `--strict`, `--json`, `--data-dir` |
 | `sql QUERY [--data-dir DIR]` | Run a DuckDB SQL query over `production`, `fields`, `facilities`, and `wells` |

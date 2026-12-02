@@ -42,9 +42,73 @@ function exposeLlmsTxt(): Plugin {
   };
 }
 
+function normalizeSiteUrl(raw: string | undefined): string {
+  const cleaned = (raw ?? "").trim();
+  if (!cleaned || (!cleaned.startsWith("http://") && !cleaned.startsWith("https://"))) {
+    return "";
+  }
+  return cleaned.replace(/\/+$/, "") + "/";
+}
+
+function escapeXml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function siteMetadataPlugin(): Plugin {
+  let outDir = "dist";
+  const siteUrl = normalizeSiteUrl(process.env.VITE_SITE_URL);
+  const googleVerification = (process.env.VITE_GOOGLE_SITE_VERIFICATION ?? "").trim();
+
+  return {
+    name: "ogprod-site-metadata",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    transformIndexHtml() {
+      if (!siteUrl) return [];
+      return [
+        { tag: "link", attrs: { rel: "canonical", href: siteUrl }, injectTo: "head" },
+        { tag: "meta", attrs: { property: "og:url", content: siteUrl }, injectTo: "head" },
+        {
+          tag: "meta",
+          attrs: { property: "og:image", content: `${siteUrl}og-image.png` },
+          injectTo: "head",
+        },
+      ];
+    },
+    closeBundle() {
+      if (!fs.existsSync(outDir)) return;
+      if (siteUrl) {
+        const sitemap = [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+          "  <url>",
+          `    <loc>${escapeXml(siteUrl)}</loc>`,
+          "    <changefreq>weekly</changefreq>",
+          "  </url>",
+          "  <url>",
+          `    <loc>${escapeXml(`${siteUrl}llms.txt`)}</loc>`,
+          "    <changefreq>weekly</changefreq>",
+          "  </url>",
+          "</urlset>",
+          "",
+        ].join("\n");
+        fs.writeFileSync(path.join(outDir, "sitemap.xml"), sitemap, "utf-8");
+      }
+      if (/^google[0-9a-f]+\.html$/i.test(googleVerification)) {
+        fs.writeFileSync(
+          path.join(outDir, googleVerification),
+          `google-site-verification: ${googleVerification}\n`,
+          "utf-8",
+        );
+      }
+    },
+  };
+}
+
 export default defineConfig({
   base: process.env.VITE_BASE_PATH ?? "/",
-  plugins: [react(), tailwindcss(), exposeLlmsTxt()],
+  plugins: [react(), tailwindcss(), exposeLlmsTxt(), siteMetadataPlugin()],
   build: {
     target: "es2022",
     sourcemap: false,

@@ -33,6 +33,7 @@ from __future__ import annotations
 import io
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -513,17 +514,59 @@ def _parse_daily_csv(csv_text: str) -> pd.DataFrame:
     return valid
 
 
+def _parse_numeric_series(series: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(series):
+        return pd.to_numeric(series, errors="coerce")
+    cleaned = (
+        series.astype("string")
+        .str.replace("\xa0", "", regex=False)
+        .str.strip()
+        .str.replace(",", "", regex=False)
+    )
+    return pd.to_numeric(cleaned, errors="coerce")
+
+
+def _sheet_max_date(df: pd.DataFrame, value_cols: Sequence[str]) -> pd.Timestamp | None:
+    if df.empty or not value_cols:
+        return None
+    has_val = pd.Series(False, index=df.index)
+    for col in value_cols:
+        has_val = has_val | _parse_numeric_series(df[col]).notna()
+    if not has_val.any():
+        return None
+    raw_max = df.loc[has_val, "_date"].max()
+    if pd.isna(raw_max):
+        return None
+    ts = pd.Timestamp(raw_max)
+    assert isinstance(ts, pd.Timestamp)
+    return ts
+
+
+def _effective_month_days(
+    periods: pd.Series,
+    days: pd.Series,
+    max_date: pd.Timestamp | None,
+) -> pd.Series:
+    if max_date is None:
+        return days
+    latest_period = max_date.to_period("M").to_timestamp()
+    return days.where(periods != latest_period, int(max_date.day))
+
+
 def _monthly_calendar_rate(
     df: pd.DataFrame,
     value_col: str,
     scale: float,
+    *,
+    max_date: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Aggregate daily volumes in ``value_col`` to calendar-day average monthly rates."""
-    numeric = pd.to_numeric(df[value_col], errors="coerce")
+    numeric = _parse_numeric_series(df[value_col])
+    effective_max = max_date if max_date is not None else _sheet_max_date(df, [value_col])
     work = pd.DataFrame(
         {
             "period": df["_period"],
-            "days": df["_days"],
+            "days": _effective_month_days(df["_period"], df["_days"], effective_max),
             "val": numeric,
         }
     )
@@ -553,10 +596,12 @@ def _parse_fpso_oil_rows(oil_csv: str) -> list[dict[str, Any]]:
     df = _parse_daily_csv(oil_csv)
     if df.empty:
         return []
+    value_cols = _fpso_value_columns(df)
+    max_date = _sheet_max_date(df, value_cols)
     aggregated: dict[tuple[str, str, pd.Timestamp], dict[str, Any]] = {}
-    for col in _fpso_value_columns(df):
+    for col in value_cols:
         mapping = _resolve_fpso_mapping(col)
-        monthly = _monthly_calendar_rate(df, col, _KBBL_TO_BBL)
+        monthly = _monthly_calendar_rate(df, col, _KBBL_TO_BBL, max_date=max_date)
         for period_val, rate_val in zip(monthly["period"], monthly["rate"], strict=True):
             rate_f = float(rate_val)
             if rate_f <= 0.0:

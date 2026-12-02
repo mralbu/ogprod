@@ -78,6 +78,7 @@ _PROD_KEEP_COLS: frozenset[str] = frozenset(
         "idareayacimiento",
         "areayacimiento",
         "yacimiento",
+        "idareapermisoconcesion",
         "areapermisoconcesion",
         "area",
         "cuenca",
@@ -204,26 +205,58 @@ def _infer_environment(basin: pd.Series, region: pd.Series) -> pd.Series:
     )
 
 
+_MISSING_CODE_SENTINELS: frozenset[str] = _MISSING_SENTINELS | {"S/Y", "S/D", "SD", "-", "0"}
+
+
+def _clean_field_code(series: pd.Series) -> pd.Series:
+    cleaned = _clean_int_id(series)
+    keys = cleaned.map(lambda v: "" if pd.isna(v) else schema.normalize_key(str(v)))
+    return keys.mask(keys.isin(_MISSING_CODE_SENTINELS), "").astype("string")
+
+
+def _clean_field_pair(
+    frame: pd.DataFrame,
+    name_col: str | None,
+    code_col: str | None,
+    n: int,
+) -> tuple[pd.Series, pd.Series]:
+    if name_col is None and code_col is None:
+        return pd.Series([""] * n, dtype="string"), pd.Series([pd.NA] * n, dtype="string")
+    if name_col is not None:
+        raw_name = frame[name_col].astype("string").str.strip()
+        name_keys = raw_name.map(lambda v: "" if pd.isna(v) else schema.normalize_key(str(v)))
+        explicit_missing = name_keys.isin(_MISSING_SENTINELS - {""})
+        missing_name = name_keys.isin(_MISSING_SENTINELS)
+        clean_name = raw_name.mask(missing_name, pd.NA).astype("string")
+        clean_key = name_keys.mask(missing_name, "").astype("string")
+    else:
+        explicit_missing = pd.Series([False] * n, index=frame.index)
+        clean_name = pd.Series([pd.NA] * n, index=frame.index, dtype="string")
+        clean_key = pd.Series([""] * n, index=frame.index, dtype="string")
+
+    if code_col is not None:
+        codes = _clean_field_code(frame[code_col]).mask(explicit_missing, "")
+        fid = codes.mask(codes == "", clean_key).astype("string")
+    else:
+        fid = clean_key
+    fname = clean_name.fillna(fid.mask(fid == "", pd.NA)).astype("string")
+    return fid, fname
+
+
 def _normalize_field_names(
     frame: pd.DataFrame,
     cols: dict[str, str],
 ) -> tuple[pd.Series, pd.Series]:
-    """Resolve canonical ``(field_id, field_name)`` with concession fallback."""
+    """Resolve canonical ``(field_id, field_name)`` preferring ``idareayacimiento`` code."""
     n = len(frame)
-    primary_col = _first_col(cols, ("areayacimiento", "yacimiento"))
-    fallback_col = _first_col(cols, ("areapermisoconcesion", "area"))
+    primary_name = _first_col(cols, ("areayacimiento", "yacimiento"))
+    primary_code = _first_col(cols, ("idareayacimiento", "cod_yacimiento", "cod_yacimi"))
+    fallback_name = _first_col(cols, ("areapermisoconcesion", "area"))
+    fallback_code = _first_col(cols, ("idareapermisoconcesion", "cod_area"))
 
-    def _clean_pair(col: str | None) -> tuple[pd.Series, pd.Series]:
-        if col is None:
-            return pd.Series([""] * n, dtype="string"), pd.Series([pd.NA] * n, dtype="string")
-        raw = frame[col].astype("string").str.strip()
-        keys = raw.map(lambda v: "" if pd.isna(v) else schema.normalize_key(str(v)))
-        missing = keys.isin(_MISSING_SENTINELS)
-        return keys.mask(missing, "").astype("string"), raw.mask(missing, pd.NA).astype("string")
-
-    fid, fname = _clean_pair(primary_col)
-    if fallback_col is not None:
-        fb_id, fb_name = _clean_pair(fallback_col)
+    fid, fname = _clean_field_pair(frame, primary_name, primary_code, n)
+    if fallback_name is not None or fallback_code is not None:
+        fb_id, fb_name = _clean_field_pair(frame, fallback_name, fallback_code, n)
         use_fb = fid == ""
         fid = fid.mask(use_fb, fb_id)
         fname = fname.mask(use_fb, fb_name)
@@ -583,10 +616,17 @@ def _parse_fields_geo(paths: list[Path]) -> gpd.GeoDataFrame:
         raise ValueError(f"not an Argentina yacimientos geo file; columns: {sorted(gdf.columns)}")
 
     work = gdf.copy()
-    work["_fid"] = work[name_col].map(lambda v: "" if pd.isna(v) else schema.normalize_key(str(v)))
-    work = work.loc[~work["_fid"].isin(_MISSING_SENTINELS)]
+    name_keys = work[name_col].map(lambda v: "" if pd.isna(v) else schema.normalize_key(str(v)))
+    work = work.loc[~name_keys.isin(_MISSING_SENTINELS)].copy()
     if len(work) == 0:
         return schema.empty_geo(schema.GeoKind.FIELDS)
+    code_col = _first_col(cols, ("cod_yacimiento", "cod_yacimi", "idareayacimiento", "codigo"))
+    clean_names = name_keys.loc[work.index].astype("string")
+    if code_col is not None:
+        codes = _clean_field_code(work[code_col])
+        work["_fid"] = codes.mask(codes == "", clean_names)
+    else:
+        work["_fid"] = clean_names
 
     has_geom = work.geometry.notna() & ~work.geometry.is_empty
     with_geom = work.loc[has_geom].copy()
@@ -596,7 +636,6 @@ def _parse_fields_geo(paths: list[Path]) -> gpd.GeoDataFrame:
     dissolved = with_geom.dissolve(by="_fid", aggfunc="first").reset_index()
 
     n = len(dissolved)
-    code_col = _first_col(cols, ("cod_yacimiento", "cod_yacimi", "idareayacimiento", "codigo"))
     op_col = _first_col(cols, ("empresa", "empresa_informante", "empresa_in", "operador"))
     area_col = _first_col(cols, ("superficie", "sup_km2", "area_km2"))
     basin = _normalize_basin(dissolved[cols["cuenca"]] if "cuenca" in cols else None, n)

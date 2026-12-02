@@ -399,7 +399,8 @@ def _query_examples_section(meta: Mapping[str, Any], *, base: str) -> list[str]:
         "LIMIT 10;",
         "```",
         "",
-        "CLI (`ogprod`, install with `uv tool install ogprod` or run via `uvx ogprod`):",
+        "CLI (`ogprod`, install with `uv tool install git+https://github.com/mralbu/ogprod`"
+        " or run via `uvx --from git+https://github.com/mralbu/ogprod ogprod`):",
         "",
         "```sh",
         f"ogprod ingest {sample_src} --year {sample_year} --data-dir ./data",

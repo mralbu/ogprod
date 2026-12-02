@@ -32,6 +32,7 @@ canonical ``(field_id, period)`` row.
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import re
@@ -253,17 +254,19 @@ def _fetch_socrata_rows(
     y0: int,
     y1: int,
     select: str,
+    page_size: int = _SOCRATA_PAGE_SIZE,
+    max_pages: int = 200,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     offset = 0
     where = f"vigencia>={y0} AND vigencia<={y1}"
-    while True:
+    for _ in range(max_pages):
         params = urlencode(
             {
                 "$select": select,
                 "$where": where,
                 "$order": ":id",
-                "$limit": _SOCRATA_PAGE_SIZE,
+                "$limit": page_size,
                 "$offset": offset,
             }
         )
@@ -275,10 +278,67 @@ def _fetch_socrata_rows(
                 f"expected JSON list from datos.gov.co/{dataset_id}, got {type(page).__name__}"
             )
         rows.extend(page)
-        if len(page) < _SOCRATA_PAGE_SIZE:
+        if len(page) < page_size:
+            return rows
+        offset += page_size
+    raise ValueError(f"Socrata pagination exceeded {max_pages} pages for {dataset_id}")
+
+
+def _fetch_socrata_grouped_csv(
+    client: httpx2.Client,
+    dataset_id: str,
+    dest: Path,
+    *,
+    page_size: int = _SOCRATA_PAGE_SIZE,
+    max_pages: int = 100,
+) -> base.DownloadResult:
+    """Paginate a Socrata ``$group`` field-summary query into one CSV file."""
+    header: list[str] | None = None
+    all_rows: list[list[str]] = []
+    prev_page: list[list[str]] | None = None
+    offset = 0
+    first_url = ""
+    for _ in range(max_pages):
+        params = urlencode(
+            {
+                "$select": (
+                    "campo,departamento,operadora,longitud,latitud,max(vigencia) as last_year"
+                ),
+                "$group": "campo,departamento,operadora,longitud,latitud",
+                "$order": "campo,departamento,operadora,longitud,latitud",
+                "$limit": page_size,
+                "$offset": offset,
+            }
+        )
+        url = f"{_SOCRATA_BASE}/{dataset_id}.csv?{params}"
+        if not first_url:
+            first_url = url
+        resp = base.get_with_retry(client, url)
+        parsed = list(csv.reader(io.StringIO(resp.text)))
+        page_header = parsed[0] if parsed else []
+        page_rows = parsed[1:] if len(parsed) > 1 else []
+        if header is None:
+            header = page_header
+        if page_rows and prev_page is not None and page_rows == prev_page:
+            raise ValueError(
+                f"Socrata grouped CSV pagination stalled for {dataset_id} at offset {offset}"
+            )
+        all_rows.extend(page_rows)
+        if len(page_rows) < page_size:
             break
-        offset += _SOCRATA_PAGE_SIZE
-    return rows
+        prev_page = page_rows
+        offset += page_size
+    else:
+        raise ValueError(
+            f"Socrata grouped CSV pagination exceeded {max_pages} pages for {dataset_id}"
+        )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    if header:
+        writer.writerow(header)
+    writer.writerows(all_rows)
+    return base.write_bytes_download(buf.getvalue().encode("utf-8"), dest, first_url)
 
 
 def _read_raw_text(raw: base.RawFile) -> str:
@@ -320,22 +380,32 @@ def _aggregate_stream(df: pd.DataFrame, *, value_col: str, out_col: str) -> pd.D
         return empty
     work = df.copy()
     work.columns = [str(c).strip().lower() for c in work.columns]
-    if "campo" not in work.columns or value_col not in work.columns:
-        return empty
+    required = ("campo", "vigencia", "mes", value_col)
+    missing = [col for col in required if col not in work.columns]
+    if missing:
+        raise ValueError(
+            f"Colombia Socrata {out_col} table missing required column(s) {missing}; "
+            f"got {sorted(work.columns)}"
+        )
 
     campo = work["campo"].astype("string").str.strip()
-    year = pd.to_numeric(work.get("vigencia"), errors="coerce")
-    month = pd.to_numeric(work.get("mes"), errors="coerce")
+    year = pd.to_numeric(work["vigencia"], errors="coerce")
+    month = pd.to_numeric(work["mes"], errors="coerce")
     valid = campo.notna() & (campo != "") & year.notna() & month.between(1, 12)
     if not valid.any():
-        return empty
+        raise ValueError(
+            f"Colombia Socrata {out_col} table had {len(work)} row(s) "
+            "but 0 valid (campo, vigencia, mes) rows"
+        )
 
     sub = work.loc[valid].copy()
     sub["field_name"] = campo.loc[valid]
     sub["field_id"] = sub["field_name"].map(schema.normalize_key)
     sub = sub.loc[sub["field_id"] != ""]
     if sub.empty:
-        return empty
+        raise ValueError(
+            f"Colombia Socrata {out_col} table had {len(work)} row(s) but 0 valid field_id rows"
+        )
 
     y_int = year.loc[sub.index].astype(int)
     m_int = month.loc[sub.index].astype(int)
@@ -344,8 +414,15 @@ def _aggregate_stream(df: pd.DataFrame, *, value_col: str, out_col: str) -> pd.D
     )
     sub = sub.loc[sub["period"].notna()]
     if sub.empty:
-        return empty
+        raise ValueError(
+            f"Colombia Socrata {out_col} table had {len(work)} row(s) but 0 valid period rows"
+        )
+    raw_vals = sub[value_col].astype("string").str.strip()
     sub[out_col] = _parse_numeric_series(sub[value_col])
+    if (raw_vals.notna() & (raw_vals != "")).any() and not sub[out_col].notna().any():
+        raise ValueError(
+            f"Colombia Socrata {out_col} column {value_col!r} had no parseable numeric values"
+        )
     sub["operator"] = sub["operadora"].map(_clean_text) if "operadora" in sub.columns else None
     sub["region"] = (
         sub["departamento"].map(_clean_department) if "departamento" in sub.columns else None
@@ -976,11 +1053,14 @@ def _fetch_sgc_chunk(http: httpx2.Client, chunk: list[int]) -> list[dict[str, An
         "SGC BIP wells",
         error_cls=httpx2.RemoteProtocolError,
     )
-    if base.arcgis_exceeded_limit(page) and len(chunk) > 1:
+    page_feats = page.get("features")
+    feats = page_feats if isinstance(page_feats, list) else []
+    exceeded = base.arcgis_exceeded_limit(page)
+    truncated = exceeded is True or (exceeded is None and 0 < len(feats) < len(chunk))
+    if truncated and len(chunk) > 1:
         mid = len(chunk) // 2
         return _fetch_sgc_chunk(http, chunk[:mid]) + _fetch_sgc_chunk(http, chunk[mid:])
-    page_feats = page.get("features")
-    return page_feats if isinstance(page_feats, list) else []
+    return feats
 
 
 def _fetch_sgc_wells_geojson(http: httpx2.Client, dest: Path) -> base.DownloadResult:
@@ -1086,7 +1166,12 @@ class Colombia(base.Source):
     ) -> list[base.RemoteFile]:
         """Return year-chunked Socrata production bundle specs from 2014 to present."""
         del client
-        base.normalize_environment_filter(environment, self.name)
+        env = base.normalize_environment_filter(environment, self.name)
+        if env is not None:
+            raise ValueError(
+                "colombia production data does not support --environment filtering "
+                "(environment is only assigned on geospatial fields)"
+            )
         current_year = datetime.now(UTC).year
         ranges = _year_ranges(year=year, recent=recent, current_year=current_year)
         return [_remote_for_range(y0, y1) for y0, y1 in ranges]
@@ -1142,17 +1227,6 @@ class Colombia(base.Source):
         if kind is not schema.GeoKind.FIELDS:
             return super().fetch_geo(kind, dest_dir, client=client)
 
-        group_params = urlencode(
-            {
-                "$select": (
-                    "campo,departamento,operadora,longitud,latitud,max(vigencia) as last_year"
-                ),
-                "$group": "campo,departamento,operadora,longitud,latitud",
-                "$limit": _SOCRATA_PAGE_SIZE,
-            }
-        )
-        oil_url = f"{_SOCRATA_BASE}/{_OIL_DATASET_ID}.csv?{group_params}"
-        gas_url = f"{_SOCRATA_BASE}/{_GAS_DATASET_ID}.csv?{group_params}"
         basins_params = urlencode(
             {
                 "where": "1=1",
@@ -1178,15 +1252,24 @@ class Colombia(base.Source):
         dest_dir.mkdir(parents=True, exist_ok=True)
         with base.open_client(client) as http:
             return [
-                base.download_file(http, oil_url, dest_dir / "colombia_fields_oil.csv"),
-                base.download_file(http, gas_url, dest_dir / "colombia_fields_gas.csv"),
+                _fetch_socrata_grouped_csv(
+                    http, _OIL_DATASET_ID, dest_dir / "colombia_fields_oil.csv"
+                ),
+                _fetch_socrata_grouped_csv(
+                    http, _GAS_DATASET_ID, dest_dir / "colombia_fields_gas.csv"
+                ),
                 base.fetch_arcgis_paginated(
                     http,
                     basins_url,
                     dest_dir / "colombia_basins.geojson",
                     label="Colombia ANH basins",
                 ),
-                base.download_file(http, yac_url, dest_dir / "colombia_yacimientos.geojson"),
+                base.fetch_wfs_geojson(
+                    http,
+                    yac_url,
+                    dest_dir / "colombia_yacimientos.geojson",
+                    label="Colombia ANH yacimientos",
+                ),
             ]
 
     def parse_geo(self, kind: schema.GeoKind, paths: list[Path]) -> gpd.GeoDataFrame:

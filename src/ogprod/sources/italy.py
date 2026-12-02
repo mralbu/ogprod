@@ -26,7 +26,7 @@ import math
 import re
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urljoin
 
 import geopandas as gpd
@@ -117,29 +117,27 @@ def _read_text(raw: base.RawFile, *, encoding: str = "utf-8-sig") -> str:
     return data.decode(encoding) if isinstance(data, bytes) else str(data)
 
 
-_MULTI_DOT_THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3}){2,}$")
-
-
-def _parse_float(value: str | None) -> float | None:
+def _parse_float(
+    value: str | None,
+    *,
+    locale: Literal["auto", "eu", "iso"] = "auto",
+) -> float | None:
     if value is None:
         return None
-    cleaned = value.strip().replace("\xa0", "")
-    if not cleaned:
-        return None
-    if "," in cleaned and "." in cleaned:
-        if cleaned.rfind(",") > cleaned.rfind("."):
-            cleaned = cleaned.replace(".", "").replace(",", ".")
-        else:
-            cleaned = cleaned.replace(",", "")
-    elif "," in cleaned:
-        cleaned = cleaned.replace(",", ".")
-    elif _MULTI_DOT_THOUSANDS_RE.match(cleaned):
-        cleaned = cleaned.replace(".", "")
-    try:
-        num = float(cleaned)
-    except ValueError:
-        return None
-    return num if math.isfinite(num) else None
+    if locale in {"eu", "iso"}:
+        return base.parse_locale_float(value, locale=locale)
+    detected = base.detect_number_locale([value], default="eu")
+    return base.parse_locale_float(value, locale=detected)
+
+
+def _detect_csv_column_locale(
+    rows: list[dict[str, Any]],
+    col_names: list[str],
+    *,
+    default: Literal["eu", "iso"] = "eu",
+) -> Literal["eu", "iso"]:
+    vals = [row.get(col) for row in rows for col in col_names if col]
+    return base.detect_number_locale(vals, default=default)
 
 
 def _parse_ddmmyyyy(value: str | None) -> str | None:
@@ -216,8 +214,10 @@ def _iter_monthly_records(
         for label, month_num in _ITALIAN_MONTHS
         if label.lower() in cols
     ]
+    rows = list(reader)
+    num_locale = _detect_csv_column_locale(rows, [col for col, _ in month_cols], default="eu")
     buckets: dict[tuple[str, date], dict[str, Any]] = {}
-    for row in reader:
+    for row in rows:
         mineral_spec = _MINERAL_MAP.get((row.get(cols["minerale"]) or "").strip().upper())
         year_raw = (row.get(cols["anno"]) or "").strip()
         titolo = (row.get(cols["titolo"]) or "").strip()
@@ -238,6 +238,7 @@ def _iter_monthly_records(
             titolo=titolo,
             rate_col=rate_col,
             bbl_per_tonne=bbl_per_tonne,
+            num_locale=num_locale,
         )
     return buckets
 
@@ -268,13 +269,14 @@ def _accumulate_row_months(
     titolo: str,
     rate_col: str,
     bbl_per_tonne: float | None,
+    num_locale: Literal["eu", "iso"],
 ) -> None:
     operator = (row.get(cols["operatore"]) or "").strip() if "operatore" in cols else ""
     region = (row.get(cols["regione"]) or "").strip() if "regione" in cols else ""
     env = _map_environment(row.get(cols["ub"])) if "ub" in cols else None
 
     for col_name, month_num in month_cols:
-        val = _parse_float(row.get(col_name))
+        val = _parse_float(row.get(col_name), locale=num_locale)
         if val is None or val <= 0.0:
             continue
         days = units.days_in_month(year, month_num)
@@ -462,6 +464,7 @@ def _build_field_row(
     meta: dict[str, str] | None,
     *,
     is_storage: bool,
+    area_locale: Literal["eu", "iso"] = "eu",
 ) -> dict[str, Any]:
     if meta is not None:
         status = "Suspended" if meta.get("sospensione") else (meta.get("vigenza") or "Active")
@@ -477,7 +480,7 @@ def _build_field_row(
             "status": status,
             "primary_fluid": None,
             "discovery_date": _parse_ddmmyyyy(meta.get("conferimento")),
-            "area_km2": _parse_float(meta.get("area")),
+            "area_km2": _parse_float(meta.get("area"), locale=area_locale),
             "geometry": geom,
         }
     return {
@@ -506,6 +509,9 @@ def _parse_fields(paths: list[Path]) -> gpd.GeoDataFrame:
     meta_by_key: dict[str, dict[str, str]] = {}
     for csv_path in csv_paths:
         meta_by_key.update(_read_titoli_metadata(csv_path))
+    area_locale = base.detect_number_locale(
+        (m.get("area") for m in meta_by_key.values()), default="eu"
+    )
 
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -523,7 +529,11 @@ def _parse_fields(paths: list[Path]) -> gpd.GeoDataFrame:
             ):
                 continue
             seen.add(key)
-            rows.append(_build_field_row(key, raw_name, geom, meta, is_storage=is_storage))
+            rows.append(
+                _build_field_row(
+                    key, raw_name, geom, meta, is_storage=is_storage, area_locale=area_locale
+                )
+            )
 
     if not rows:
         return schema.empty_geo(schema.GeoKind.FIELDS)
@@ -564,15 +574,21 @@ def _platform_status(row: dict[str, str], cols: dict[str, str]) -> str:
 
 def _parse_piattaforme_csv(path: Path) -> list[dict[str, Any]]:
     rows, cols = _read_latin1_csv(path)
+    coord_locale = _detect_csv_column_locale(
+        rows, [cols.get("longitudine", ""), cols.get("latitudine", "")], default="eu"
+    )
+    depth_locale = _detect_csv_column_locale(
+        rows, [cols.get("profondità fondale (m)", "")], default="eu"
+    )
     out: list[dict[str, Any]] = []
     for row in rows:
         raw_id = (row.get(cols.get("id", ""), "") or "").strip()
         name = (row.get(cols.get("nome struttura", ""), "") or "").strip()
         if not raw_id and not name:
             continue
-        lon = _parse_float(row.get(cols.get("longitudine", "")))
-        lat = _parse_float(row.get(cols.get("latitudine", "")))
-        year_val = _parse_float(row.get(cols.get("anno di installazione", "")))
+        lon = _parse_float(row.get(cols.get("longitudine", "")), locale=coord_locale)
+        lat = _parse_float(row.get(cols.get("latitudine", "")), locale=coord_locale)
+        year_val = _parse_float(row.get(cols.get("anno di installazione", "")), locale="iso")
         out.append(
             {
                 "source": "italy",
@@ -590,7 +606,9 @@ def _parse_piattaforme_csv(path: Path) -> list[dict[str, Any]]:
                 "operator": (row.get(cols.get("operatore", ""), "") or "").strip() or None,
                 "status": _platform_status(row, cols),
                 "start_year": int(year_val) if year_val is not None else None,
-                "water_depth_m": _parse_float(row.get(cols.get("profondità fondale (m)", ""))),
+                "water_depth_m": _parse_float(
+                    row.get(cols.get("profondità fondale (m)", "")), locale=depth_locale
+                ),
                 "geometry": _valid_point(lon, lat),
             }
         )
@@ -599,14 +617,17 @@ def _parse_piattaforme_csv(path: Path) -> list[dict[str, Any]]:
 
 def _parse_centrali_csv(path: Path) -> list[dict[str, Any]]:
     rows, cols = _read_latin1_csv(path)
+    coord_locale = _detect_csv_column_locale(
+        rows, [cols.get("longitudine", ""), cols.get("latitudine", "")], default="eu"
+    )
     out: list[dict[str, Any]] = []
     for row in rows:
         raw_id = (row.get(cols.get("id", ""), "") or "").strip()
         name = (row.get(cols.get("nome centrale", ""), "") or "").strip()
         if not raw_id and not name:
             continue
-        lon = _parse_float(row.get(cols.get("longitudine", "")))
-        lat = _parse_float(row.get(cols.get("latitudine", "")))
+        lon = _parse_float(row.get(cols.get("longitudine", "")), locale=coord_locale)
+        lat = _parse_float(row.get(cols.get("latitudine", "")), locale=coord_locale)
         out.append(
             {
                 "source": "italy",
@@ -649,6 +670,9 @@ def _parse_wells(paths: list[Path]) -> gpd.GeoDataFrame:
     records: list[dict[str, Any]] = []
     for path in paths:
         rows, cols = _read_latin1_csv(path)
+        coord_locale = _detect_csv_column_locale(
+            rows, [cols.get("longitudine", ""), cols.get("latitudine", "")], default="eu"
+        )
         for row in rows:
             raw_id = (row.get(cols.get("id", ""), "") or "").strip()
             name = (row.get(cols.get("nome pozzo", ""), "") or "").strip()
@@ -656,8 +680,8 @@ def _parse_wells(paths: list[Path]) -> gpd.GeoDataFrame:
                 continue
             conc = (row.get(cols.get("concessione", ""), "") or "").strip()
             stato = (row.get(cols.get("stato", ""), "") or "").strip().upper()
-            lon = _parse_float(row.get(cols.get("longitudine", "")))
-            lat = _parse_float(row.get(cols.get("latitudine", "")))
+            lon = _parse_float(row.get(cols.get("longitudine", "")), locale=coord_locale)
+            lat = _parse_float(row.get(cols.get("latitudine", "")), locale=coord_locale)
             records.append(
                 {
                     "source": "italy",

@@ -133,7 +133,12 @@ ORDER BY p.source, p.facility_id, p.period
 """
 
 _FIELD_STATS_SQL = """
-WITH monthly AS (
+WITH src_latest AS (
+    SELECT source, max(period) AS max_period
+    FROM production
+    GROUP BY source
+),
+monthly AS (
     SELECT source, field_id AS eid, period,
            SUM(CAST(oil_prod AS DOUBLE)) AS oil_bpd,
            SUM(CAST(gas_prod AS DOUBLE)) AS gas_e3m3d,
@@ -145,27 +150,33 @@ WITH monthly AS (
     FROM production WHERE field_id <> ''
     GROUP BY source, field_id, period
 ),
-ranked AS (
-    SELECT *, row_number() OVER (PARTITION BY source, eid ORDER BY period DESC) AS rn
-    FROM monthly
+tagged AS (
+    SELECT m.*, (m.period = s.max_period) AS is_current
+    FROM monthly m
+    JOIN src_latest s USING (source)
 )
 SELECT source, eid,
        min(year(period)) AS first_year,
        max(year(period)) AS last_year,
        max(period) AS latest_period,
        SUM(coalesce(oil_bpd, 0.0) * day(last_day(period))) / 1e6 AS cum_oil_mmbbl,
-       max(CASE WHEN rn = 1 THEN oil_bpd END) AS latest_oil_bpd,
-       max(CASE WHEN rn = 1 THEN gas_e3m3d END) AS latest_gas_e3m3d,
+       max(CASE WHEN is_current THEN oil_bpd END) AS latest_oil_bpd,
+       max(CASE WHEN is_current THEN gas_e3m3d END) AS latest_gas_e3m3d,
        arg_max(field_name, period) FILTER (WHERE field_name IS NOT NULL) AS prod_field_name,
        arg_max(basin, period) FILTER (WHERE basin IS NOT NULL) AS prod_basin,
        arg_max(region, period) FILTER (WHERE region IS NOT NULL) AS prod_region,
        arg_max(environment, period) FILTER (WHERE environment IS NOT NULL) AS prod_environment,
        arg_max(operator, period) FILTER (WHERE operator IS NOT NULL) AS prod_operator
-FROM ranked GROUP BY source, eid
+FROM tagged GROUP BY source, eid
 """
 
 _FACILITY_STATS_SQL = """
-WITH monthly AS (
+WITH src_latest AS (
+    SELECT source, max(period) AS max_period
+    FROM production
+    GROUP BY source
+),
+monthly AS (
     SELECT source, facility_id AS eid, period,
            SUM(CAST(oil_prod AS DOUBLE)) AS oil_bpd,
            SUM(CAST(gas_prod AS DOUBLE)) AS gas_e3m3d,
@@ -175,44 +186,51 @@ WITH monthly AS (
     FROM production WHERE facility_id <> ''
     GROUP BY source, facility_id, period
 ),
-ranked AS (
-    SELECT *, row_number() OVER (PARTITION BY source, eid ORDER BY period DESC) AS rn
-    FROM monthly
+tagged AS (
+    SELECT m.*, (m.period = s.max_period) AS is_current
+    FROM monthly m
+    JOIN src_latest s USING (source)
 )
 SELECT source, eid,
        min(year(period)) AS first_year,
        max(year(period)) AS last_year,
        max(period) AS latest_period,
        SUM(coalesce(oil_bpd, 0.0) * day(last_day(period))) / 1e6 AS cum_oil_mmbbl,
-       max(CASE WHEN rn = 1 THEN oil_bpd END) AS latest_oil_bpd,
-       max(CASE WHEN rn = 1 THEN gas_e3m3d END) AS latest_gas_e3m3d,
+       max(CASE WHEN is_current THEN oil_bpd END) AS latest_oil_bpd,
+       max(CASE WHEN is_current THEN gas_e3m3d END) AS latest_gas_e3m3d,
        arg_max(facility_name, period)
            FILTER (WHERE facility_name IS NOT NULL) AS prod_facility_name,
        arg_max(basin, period) FILTER (WHERE basin IS NOT NULL) AS prod_basin,
        arg_max(operator, period) FILTER (WHERE operator IS NOT NULL) AS prod_operator
-FROM ranked GROUP BY source, eid
+FROM tagged GROUP BY source, eid
 """
 
 _WELL_STATS_SQL = """
-WITH monthly AS (
+WITH src_latest AS (
+    SELECT source, max(period) AS max_period
+    FROM production
+    GROUP BY source
+),
+monthly AS (
     SELECT source, entity_id AS eid, period,
            SUM(CAST(oil_prod AS DOUBLE)) AS oil_bpd,
            SUM(CAST(gas_prod AS DOUBLE)) AS gas_e3m3d
     FROM production WHERE entity_type = 'well' AND entity_id <> ''
     GROUP BY source, entity_id, period
 ),
-ranked AS (
-    SELECT *, row_number() OVER (PARTITION BY source, eid ORDER BY period DESC) AS rn
-    FROM monthly
+tagged AS (
+    SELECT m.*, (m.period = s.max_period) AS is_current
+    FROM monthly m
+    JOIN src_latest s USING (source)
 )
 SELECT source, eid,
        min(year(period)) AS first_year,
        max(year(period)) AS last_year,
        max(period) AS latest_period,
        SUM(coalesce(oil_bpd, 0.0) * day(last_day(period))) / 1e6 AS cum_oil_mmbbl,
-       max(CASE WHEN rn = 1 THEN oil_bpd END) AS latest_oil_bpd,
-       max(CASE WHEN rn = 1 THEN gas_e3m3d END) AS latest_gas_e3m3d
-FROM ranked GROUP BY source, eid
+       max(CASE WHEN is_current THEN oil_bpd END) AS latest_oil_bpd,
+       max(CASE WHEN is_current THEN gas_e3m3d END) AS latest_gas_e3m3d
+FROM tagged GROUP BY source, eid
 """
 
 _META_COVERAGE_SQL = """
@@ -522,6 +540,17 @@ def _geom_lon_lat(geom: Any) -> tuple[float | None, float | None]:
     return _round_opt(pt.x, 5), _round_opt(pt.y, 5)
 
 
+def _field_sort_key(row: dict[str, Any]) -> tuple[int, float, float, float]:
+    latest_oil = row["latest_oil_bpd"]
+    latest_gas = row["latest_gas_e3m3d"]
+    cum_oil = row["cum_oil_mmbbl"] if row["cum_oil_mmbbl"] is not None else 0.0
+    if latest_oil is not None and latest_oil > 0.0:
+        return (0, -latest_oil, -(latest_gas or 0.0), -cum_oil)
+    if latest_oil is not None or latest_gas is not None:
+        return (1, -(latest_gas or 0.0), -(latest_oil or 0.0), -cum_oil)
+    return (2, -cum_oil, 0.0, 0.0)
+
+
 def _build_fields_summary(
     fields_gdf: gpd.GeoDataFrame,
     field_stats: dict[tuple[str, str], dict[str, Any]],
@@ -584,7 +613,7 @@ def _build_fields_summary(
                 "lat": None,
             }
         )
-    rows.sort(key=lambda r: -(r["latest_oil_bpd"] if r["latest_oil_bpd"] is not None else 0.0))
+    rows.sort(key=_field_sort_key)
     return rows
 
 

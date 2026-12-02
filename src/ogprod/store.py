@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -37,6 +38,32 @@ _ENV_VAR = "OGPROD_DATA"
 _MANIFEST_VERSION = 2
 _BATCH_ROWS = 1_500_000
 _PARQUET_ROW_GROUP_SIZE = 128_000
+_ENTITY_PERIOD_KEY: tuple[str, ...] = ("source", "entity_type", "entity_id", "period")
+_ENV_ALIASES: dict[str, str] = {
+    "mar": "offshore",
+    "m": "offshore",
+    "terra": "onshore",
+    "t": "onshore",
+}
+
+
+@dataclass(frozen=True)
+class _ReplacementPolicy:
+    """Per-year partition replacement rules for one publisher ingest run."""
+
+    replace_all: bool = False
+    replace_years: frozenset[int] | None = None
+    blocked_years: frozenset[int] = frozenset()
+    replace_env: str | None = None
+
+    def mode_for_year(self, year: int) -> Literal["full", "env", "merge"]:
+        if year in self.blocked_years:
+            return "merge"
+        if self.replace_years is not None and year not in self.replace_years:
+            return "merge"
+        if not self.replace_all and self.replace_years is None:
+            return "merge"
+        return "env" if self.replace_env is not None else "full"
 
 
 def resolve_root(root: str | Path | None = None) -> Path:
@@ -127,8 +154,8 @@ def _atomic_write_parquet(table: pa.Table, path: Path) -> None:
 
 
 def _merge_partition(existing: pa.Table, incoming: pa.Table) -> pa.Table:
-    """Upsert ``incoming`` rows into ``existing`` on ``PRODUCTION_KEY`` (keep incoming)."""
-    key_cols = list(schema.PRODUCTION_KEY)
+    """Upsert ``incoming`` into ``existing`` by entity-period (evicts changed field/facility)."""
+    key_cols = list(_ENTITY_PERIOD_KEY)
     incoming_keys = incoming.select(key_cols).to_pandas()
     existing_keys = existing.select(key_cols).to_pandas()
 
@@ -143,7 +170,18 @@ def _merge_partition(existing: pa.Table, incoming: pa.Table) -> pa.Table:
     else:
         kept = existing.filter(pa.array(keep_mask))
         merged = pa.concat_tables([kept, incoming])
+    schema.check_entity_type_rate_overlap(merged)
     return _sort_production(merged)
+
+
+def _replace_env_partition(existing: pa.Table, incoming: pa.Table, env: str) -> pa.Table:
+    """Replace rows for ``env`` in ``existing`` with ``incoming``, preserving other environments."""
+    env_series = existing.column("environment").to_pandas()
+    keep_other_env = env_series.isna() | (env_series != env)
+    if not keep_other_env.any():
+        return _sort_production(incoming)
+    kept = existing.filter(pa.array(keep_other_env.to_numpy()))
+    return _merge_partition(kept, incoming)
 
 
 def _sort_production(table: pa.Table) -> pa.Table:
@@ -157,13 +195,42 @@ def _sort_production(table: pa.Table) -> pa.Table:
     return table.sort_by(order)
 
 
+def _staged_partition_path(staging_dir: Path, source: str, year: int) -> Path:
+    safe_source = _validate_source_segment(source)
+    return staging_dir / f"source={safe_source}" / f"year={year}" / "data.parquet"
+
+
+def _merge_target_partition(
+    part: pa.Table,
+    *,
+    live_path: Path,
+    dest_path: Path,
+    year: int,
+    replace: bool,
+    policy: _ReplacementPolicy | None,
+) -> pa.Table:
+    if dest_path != live_path and dest_path.exists():
+        return _merge_partition(pq.read_table(dest_path), part)
+    mode: Literal["full", "env", "merge"] = (
+        "full" if replace else (policy.mode_for_year(year) if policy is not None else "merge")
+    )
+    if mode == "full" or not live_path.exists():
+        return _sort_production(part)
+    if mode == "env":
+        assert policy is not None
+        assert policy.replace_env is not None
+        return _replace_env_partition(pq.read_table(live_path), part, policy.replace_env)
+    return _merge_partition(pq.read_table(live_path), part)
+
+
 def _write_production_parts(
     table: pa.Table,
     root: str | Path | None = None,
     *,
     replace: bool = False,
-    replace_years: set[int] | None = None,
-    already_replaced: set[Path] | None = None,
+    policy: _ReplacementPolicy | None = None,
+    staging_dir: Path | None = None,
+    staged_map: dict[Path, Path] | None = None,
 ) -> list[Path]:
     validated = schema.validate_production(table)
     if validated.num_rows == 0:
@@ -184,21 +251,22 @@ def _write_production_parts(
     written: list[Path] = []
     for (src, year), indices in sorted(indices_by_part.items()):
         part = validated.take(indices)
-        path = _partition_path(base_root, src, year)
-        should_replace = replace or (
-            already_replaced is not None
-            and path not in already_replaced
-            and (replace_years is None or year in replace_years)
+        live_path = _partition_path(base_root, src, year)
+        dest_path = (
+            _staged_partition_path(staging_dir, src, year) if staging_dir is not None else live_path
         )
-        merged = (
-            _sort_production(part)
-            if should_replace or not path.exists()
-            else _merge_partition(pq.read_table(path), part)
+        merged = _merge_target_partition(
+            part,
+            live_path=live_path,
+            dest_path=dest_path,
+            year=year,
+            replace=replace,
+            policy=policy,
         )
-        _atomic_write_parquet(merged, path)
-        if should_replace and already_replaced is not None:
-            already_replaced.add(path)
-        written.append(path)
+        _atomic_write_parquet(merged, dest_path)
+        if staged_map is not None:
+            staged_map[live_path] = dest_path
+        written.append(live_path)
     return written
 
 
@@ -213,18 +281,21 @@ def write_production(
 
 
 def combine_tables(tables: Sequence[pa.Table]) -> pa.Table:
-    """Concatenate validated tables, keeping the latest row when keys overlap across files."""
+    """Concatenate validated tables, keeping the latest table's rows per entity-period key."""
     non_empty = [schema.validate_production(t) for t in tables if t.num_rows > 0]
     if not non_empty:
         return schema.empty_production()
     if len(non_empty) == 1:
         return non_empty[0]
     combined = pa.concat_tables(non_empty)
-    key_frame = combined.select(list(schema.PRODUCTION_KEY)).to_pandas()
-    keep_mask = ~key_frame.duplicated(keep="last")
-    if keep_mask.all():
-        return combined
-    return combined.filter(pa.array(keep_mask.to_numpy()))
+    key_frame = combined.select(list(_ENTITY_PERIOD_KEY)).to_pandas()
+    batch_ids = [idx for idx, tbl in enumerate(non_empty) for _ in range(tbl.num_rows)]
+    key_frame["_batch"] = batch_ids
+    max_batch = key_frame.groupby(list(_ENTITY_PERIOD_KEY), sort=False)["_batch"].transform("max")
+    keep_mask = key_frame["_batch"] == max_batch
+    result = combined if keep_mask.all() else combined.filter(pa.array(keep_mask.to_numpy()))
+    schema.check_entity_type_rate_overlap(result)
+    return result
 
 
 def write_geo(
@@ -465,21 +536,73 @@ def _should_skip_remote(
     return remote.year_max is not None and remote.year_max < current_year - 1
 
 
-def _resolve_refresh_replacement(
+def _normalize_env_option(options: dict[str, Any]) -> str | None:
+    env_raw = options.get("environment")
+    if env_raw is None:
+        return None
+    return base.normalize_environment_filter(str(env_raw), "store", aliases=_ENV_ALIASES)
+
+
+def _filter_table_environment(table: pa.Table, env_filter: str) -> pa.Table:
+    if table.num_rows == 0:
+        return table
+    env_col = table.column("environment")
+    if env_col.null_count == table.num_rows:
+        raise ValueError(
+            "source production rows have no environment attribute; cannot filter by environment"
+        )
+    mask = pa.array([val == env_filter for val in env_col.to_pylist()], type=pa.bool_())
+    return table.filter(mask)
+
+
+def _resolve_replacement_policy(
     *,
+    remotes: Sequence[base.RemoteFile],
+    recorded: dict[str, Any],
     refresh: bool,
     years: list[int] | None,
     options: dict[str, Any],
-) -> tuple[bool, set[int] | None]:
-    """Decide which year partitions can be cleanly replaced without losing partial-filter rows."""
-    if not refresh or options.get("environment") is not None:
-        return False, None
+    current_year: int,
+) -> _ReplacementPolicy:
+    """Decide which years (or environment slices) can be cleanly replaced without data loss."""
+    replace_env = _normalize_env_option(options)
+    skipped = [
+        r
+        for r in remotes
+        if _should_skip_remote(r, recorded, refresh=refresh, current_year=current_year)
+    ]
+    if any(r.year_min is None or r.year_max is None for r in skipped):
+        return _ReplacementPolicy()
+
+    blocked = frozenset(
+        y
+        for r in skipped
+        if r.year_min is not None and r.year_max is not None
+        for y in range(r.year_min, r.year_max + 1)
+    )
     if years is not None:
-        return True, set(years)
+        return _ReplacementPolicy(
+            replace_years=frozenset(years) - blocked,
+            blocked_years=blocked,
+            replace_env=replace_env,
+        )
     if options.get("recent"):
-        current_year = datetime.now(tz=UTC).year
-        return True, {current_year - 1, current_year}
-    return True, None
+        return _ReplacementPolicy(
+            replace_years=frozenset({current_year - 1, current_year}) - blocked,
+            blocked_years=blocked,
+            replace_env=replace_env,
+        )
+    return _ReplacementPolicy(
+        replace_all=True,
+        blocked_years=blocked,
+        replace_env=replace_env,
+    )
+
+
+def _promote_staged_partitions(staged_map: dict[Path, Path]) -> None:
+    for live_path, staged_path in sorted(staged_map.items()):
+        live_path.parent.mkdir(parents=True, exist_ok=True)
+        staged_path.replace(live_path)
 
 
 def _discover_for_years(
@@ -498,6 +621,27 @@ def _discover_for_years(
                 seen.add(remote.key)
                 remotes.append(remote)
     return remotes
+
+
+def _validate_ingest_args(
+    *,
+    origin: str,
+    files: Sequence[str | Path] | None,
+    year: int | Iterable[int] | None,
+    mirror: str | None,
+    revision: str | None,
+    options: dict[str, Any],
+) -> None:
+    if files is not None and (year is not None or options):
+        raise TypeError("omit fetch filters when ingesting local files=")
+    if origin not in {"mirror", "publisher"}:
+        raise ValueError(f"origin must be 'mirror' or 'publisher', got {origin!r}")
+    if origin == "mirror" and files is None:
+        return
+    bad = [name for name, val in (("mirror", mirror), ("revision", revision)) if val is not None]
+    if bad:
+        mode = "local files=" if files is not None else "origin='publisher'"
+        raise ValueError(f"options {bad} are only supported with origin='mirror', not {mode}")
 
 
 class Store:
@@ -520,7 +664,7 @@ class Store:
         year: int | Iterable[int] | None = None,
         origin: Literal["mirror", "publisher"] = "mirror",
         mirror: str | None = None,
-        revision: str = "main",
+        revision: str | None = None,
         refresh: bool = False,
         geo_layers: bool = True,
         keep_raw: bool = False,
@@ -531,10 +675,14 @@ class Store:
     ) -> IngestSummary:
         """Download, normalize, or mirror-sync a source's production and spatial tables."""
         connector = sources.get(source)
-        if files is not None and (year is not None or options):
-            raise TypeError("omit fetch filters when ingesting local files=")
-        if origin not in {"mirror", "publisher"}:
-            raise ValueError(f"origin must be 'mirror' or 'publisher', got {origin!r}")
+        _validate_ingest_args(
+            origin=origin,
+            files=files,
+            year=year,
+            mirror=mirror,
+            revision=revision,
+            options=options,
+        )
 
         manifest = load_manifest(self.root)
         src_entry = manifest.setdefault("sources", {}).setdefault(source, {"files": {}})
@@ -550,7 +698,7 @@ class Store:
                 src_entry=src_entry,
                 year=year,
                 mirror_spec=mirror,
-                revision=revision,
+                revision=revision if revision is not None else "main",
                 geo_layers=geo_layers,
                 refresh=refresh,
                 keep_raw=keep_raw,
@@ -646,27 +794,58 @@ class Store:
         client: httpx2.Client | None,
         options: dict[str, Any],
     ) -> tuple[int, int, int, list[Path]]:
-        if files is not None:
-            return self._ingest_local_files(connector, [Path(f) for f in files])
-        years = mirror_mod.normalize_years(year)
-        replace_mode, replace_years = _resolve_refresh_replacement(
-            refresh=refresh, years=years, options=options
-        )
-        with base.open_client(client) as http:
-            remotes = _discover_for_years(connector, http, years, options)
-            return self._ingest_remote_files(
-                connector,
-                remotes,
-                http=http,
-                work_dir=work_dir / "production",
-                recorded=src_entry.setdefault("files", {}),
-                refresh=refresh,
-                replace_mode=replace_mode,
-                replace_years=replace_years,
-            )
+        prod_root = store_dir(self.root) / "production"
+        prod_root.mkdir(parents=True, exist_ok=True)
+        staging_dir = Path(tempfile.mkdtemp(dir=prod_root, prefix=".staging-"))
+        staged_map: dict[Path, Path] = {}
+        try:
+            if files is not None:
+                result = self._ingest_local_files(
+                    connector,
+                    [Path(f) for f in files],
+                    staging_dir=staging_dir,
+                    staged_map=staged_map,
+                )
+            else:
+                years = mirror_mod.normalize_years(year)
+                current_year = datetime.now(tz=UTC).year
+                recorded = src_entry.setdefault("files", {})
+                with base.open_client(client) as http:
+                    remotes = _discover_for_years(connector, http, years, options)
+                    policy = _resolve_replacement_policy(
+                        remotes=remotes,
+                        recorded=recorded,
+                        refresh=refresh,
+                        years=years,
+                        options=options,
+                        current_year=current_year,
+                    )
+                    env_filter = _normalize_env_option(options)
+                    result = self._ingest_remote_files(
+                        connector,
+                        remotes,
+                        http=http,
+                        work_dir=work_dir / "production",
+                        recorded=recorded,
+                        refresh=refresh,
+                        current_year=current_year,
+                        policy=policy,
+                        env_filter=env_filter,
+                        staging_dir=staging_dir,
+                        staged_map=staged_map,
+                    )
+            _promote_staged_partitions(staged_map)
+            return result
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
     def _ingest_local_files(
-        self, connector: base.Source, paths: list[Path]
+        self,
+        connector: base.Source,
+        paths: list[Path],
+        *,
+        staging_dir: Path | None = None,
+        staged_map: dict[Path, Path] | None = None,
     ) -> tuple[int, int, int, list[Path]]:
         batch: list[pa.Table] = []
         rows = 0
@@ -675,10 +854,14 @@ class Store:
             table = connector.parse_production(path)
             batch.append(table)
             if sum(t.num_rows for t in batch) >= _BATCH_ROWS:
-                rows, partitions = self._flush_batch(batch, rows, partitions)
+                rows, partitions = self._flush_batch(
+                    batch, rows, partitions, staging_dir=staging_dir, staged_map=staged_map
+                )
                 batch = []
         if batch:
-            rows, partitions = self._flush_batch(batch, rows, partitions)
+            rows, partitions = self._flush_batch(
+                batch, rows, partitions, staging_dir=staging_dir, staged_map=staged_map
+            )
         return len(paths), 0, rows, partitions
 
     def _ingest_remote_files(
@@ -690,16 +873,18 @@ class Store:
         work_dir: Path,
         recorded: dict[str, Any],
         refresh: bool,
-        replace_mode: bool = False,
-        replace_years: set[int] | None = None,
+        current_year: int,
+        policy: _ReplacementPolicy,
+        env_filter: str | None = None,
+        staging_dir: Path | None = None,
+        staged_map: dict[Path, Path] | None = None,
     ) -> tuple[int, int, int, list[Path]]:
-        current_year = datetime.now(tz=UTC).year
         ingested = 0
         skipped = 0
         rows = 0
         partitions: list[Path] = []
         batch: list[pa.Table] = []
-        already_replaced: set[Path] | None = set() if replace_mode else None
+        pending_records: dict[str, dict[str, Any]] = {}
 
         for remote in remotes:
             if _should_skip_remote(remote, recorded, refresh=refresh, current_year=current_year):
@@ -708,8 +893,10 @@ class Store:
             dest = _safe_remote_dest(work_dir, remote.key)
             dl = connector.fetch_production(remote, dest, client=http)
             table = connector.parse_production(dl.path)
+            if env_filter is not None:
+                table = _filter_table_environment(table, env_filter)
             batch.append(table)
-            recorded[remote.key] = {
+            pending_records[remote.key] = {
                 "url": dl.url,
                 "sha256": dl.sha256,
                 "bytes": dl.size_bytes,
@@ -721,8 +908,9 @@ class Store:
                     batch,
                     rows,
                     partitions,
-                    replace_years=replace_years,
-                    already_replaced=already_replaced,
+                    policy=policy,
+                    staging_dir=staging_dir,
+                    staged_map=staged_map,
                 )
                 batch = []
         if batch:
@@ -730,9 +918,11 @@ class Store:
                 batch,
                 rows,
                 partitions,
-                replace_years=replace_years,
-                already_replaced=already_replaced,
+                policy=policy,
+                staging_dir=staging_dir,
+                staged_map=staged_map,
             )
+        recorded.update(pending_records)
         return ingested, skipped, rows, partitions
 
     def _flush_batch(
@@ -741,16 +931,18 @@ class Store:
         rows: int,
         partitions: list[Path],
         *,
-        replace_years: set[int] | None = None,
-        already_replaced: set[Path] | None = None,
+        policy: _ReplacementPolicy | None = None,
+        staging_dir: Path | None = None,
+        staged_map: dict[Path, Path] | None = None,
     ) -> tuple[int, list[Path]]:
         combined = combine_tables(batch)
         partitions.extend(
             _write_production_parts(
                 combined,
                 root=self.root,
-                replace_years=replace_years,
-                already_replaced=already_replaced,
+                policy=policy,
+                staging_dir=staging_dir,
+                staged_map=staged_map,
             )
         )
         return rows + combined.num_rows, partitions

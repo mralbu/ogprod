@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildWellPartitionUrls,
   buildWellQuerySql,
+  executeCancellableWellQuery,
   queryWellSeriesFromMirror,
   resolveWellQueryPlan,
 } from "../lib/duckdbWell";
@@ -66,5 +67,41 @@ describe("lazy DuckDB-WASM well query pruning", () => {
         signal: controller.signal,
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("streams rows via conn.send() and calls cancelSent() on abort", async () => {
+    const cancelSent = vi.fn().mockResolvedValue(true);
+    const send = vi.fn().mockResolvedValue({
+      async *[Symbol.asyncIterator]() {
+        yield {
+          toArray: () => [
+            { toJSON: () => ({ p: "2025-01-01", oil_prod: 1200, gas_prod: 30, water_prod: null }) },
+          ],
+        };
+      },
+    });
+    const rows = await executeCancellableWellQuery({ send, cancelSent }, "SELECT 1");
+    expect(send).toHaveBeenCalledWith("SELECT 1");
+    expect(rows).toEqual([{ p: "2025-01-01", oil_prod: 1200, gas_prod: 30 }]);
+
+    const controller = new AbortController();
+    const cancelOnAbort = vi.fn().mockResolvedValue(true);
+    const slowSend = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          cancelOnAbort.mockImplementation(async () => {
+            reject(new Error("cancelled"));
+            return true;
+          });
+        }),
+    );
+    const pending = executeCancellableWellQuery(
+      { send: slowSend, cancelSent: cancelOnAbort },
+      "SELECT slow",
+      controller.signal,
+    );
+    controller.abort();
+    await expect(pending).rejects.toThrow("cancelled");
+    expect(cancelOnAbort).toHaveBeenCalledTimes(1);
   });
 });

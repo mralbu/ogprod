@@ -554,6 +554,33 @@ def _parse_wells_geojsons(paths: list[Path]) -> gpd.GeoDataFrame:
     return geo.prepare_geo(out, schema.GeoKind.WELLS)
 
 
+def _sum_preserving_nulls(series: pd.Series) -> float:
+    if series.isna().all():
+        return float("nan")
+    return float(series.sum(min_count=1))
+
+
+def _first_non_null(series: pd.Series) -> Any:
+    non_null = series.dropna()
+    return non_null.iloc[0] if len(non_null) > 0 else pd.NA
+
+
+def _aggregate_pprs_duplicates(work: pd.DataFrame, rate_cols: list[str]) -> pd.DataFrame:
+    """Sum colliding ``(entity_id, field_id, period)`` rows after field-key aliasing."""
+    key = ["entity_id", "field_id", "period"]
+    if not work.duplicated(subset=key).any():
+        return work
+    oil = work["oil_prod"].fillna(0.0) if "oil_prod" in work.columns else 0.0
+    cond = work["condensate_prod"].fillna(0.0) if "condensate_prod" in work.columns else 0.0
+    gas = work["gas_prod"].fillna(0.0) if "gas_prod" in work.columns else 0.0
+    ordered = work.assign(_rank=-(oil + cond + gas)).sort_values("_rank", kind="mergesort")
+    meta_cols = [c for c in work.columns if c not in key and c not in rate_cols]
+    agg: dict[str, Any] = dict.fromkeys(meta_cols, _first_non_null)
+    for col in rate_cols:
+        agg[col] = _sum_preserving_nulls
+    return ordered.groupby(key, as_index=False, sort=False).agg(agg)
+
+
 def _pprs_remote_for_year(year: int, env_norm: str | None) -> base.RemoteFile:
     clauses = [f"PERIODYR='{year}'"]
     suffix = ""
@@ -649,18 +676,45 @@ class UK(base.Source):
         entity_id = entity_name.map(schema.normalize_key).astype("string")
         field_id = field_raw.map(resolve_field_key).astype("string")
 
+        work = pd.DataFrame(
+            {
+                "entity_id": entity_id,
+                "entity_name": entity_name,
+                "field_id": field_id,
+                "field_name": field_id,
+                "region": (
+                    _normalize_area(frame[cols["fieldarea"]])
+                    if "fieldarea" in cols
+                    else pd.Series([pd.NA] * len(frame), dtype="string")
+                ),
+                "environment": (
+                    _normalize_env(frame[cols["location"]])
+                    if "location" in cols
+                    else pd.Series([pd.NA] * len(frame), dtype="string")
+                ),
+                "operator": (
+                    _clean_sentinel(frame[cols["orggrpnm"]])
+                    if "orggrpnm" in cols
+                    else pd.Series([pd.NA] * len(frame), dtype="string")
+                ),
+                "period": period,
+                **rates,
+            }
+        )
+        work = _aggregate_pprs_duplicates(work, list(rates))
+
         return base.build_production_table(
             source=self.name,
             entity_type=self.entity_type,
-            entity_id=entity_id,
-            entity_name=entity_name,
-            period=period,
-            rates=rates,
-            field_id=field_id,
-            field_name=field_id,
-            region=_normalize_area(frame[cols["fieldarea"]]) if "fieldarea" in cols else None,
-            environment=_normalize_env(frame[cols["location"]]) if "location" in cols else None,
-            operator=_clean_sentinel(frame[cols["orggrpnm"]]) if "orggrpnm" in cols else None,
+            entity_id=work["entity_id"],
+            entity_name=work["entity_name"],
+            period=work["period"],
+            rates={k: work[k] for k in rates},
+            field_id=work["field_id"],
+            field_name=work["field_name"],
+            region=work["region"],
+            environment=work["environment"],
+            operator=work["operator"],
         )
 
     def fetch_geo(

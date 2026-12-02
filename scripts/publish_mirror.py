@@ -21,6 +21,7 @@ import importlib
 import json
 import os
 import sys
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -407,6 +408,7 @@ class PublishResult:
     skipped: int
     deleted: int
     commit_url: str | None = None
+    commit_oid: str | None = None
     dry_run: bool = False
 
 
@@ -431,10 +433,33 @@ def _source_metadata(source_name: str, updated_at: str) -> dict[str, Any]:
     return meta
 
 
+def _scan_source_production(
+    src_dir: Path,
+    src_name: str,
+    result: dict[str, Any],
+    *,
+    year_filter: set[int] | None,
+    updated_at: str,
+) -> None:
+    for yr_dir in sorted(src_dir.glob("year=*")):
+        data_file = yr_dir / "data.parquet"
+        if not data_file.exists():
+            continue
+        year_str = yr_dir.name.split("=", 1)[1]
+        if year_filter is not None and (not year_str.isdigit() or int(year_str) not in year_filter):
+            continue
+        rel = f"production/source={src_name}/year={year_str}/data.parquet"
+        src_entry = result.setdefault(src_name, _source_metadata(src_name, updated_at))
+        src_entry["production"][year_str] = mirror.compute_partition_stats(
+            data_file, rel, updated_at=updated_at
+        )
+
+
 def scan_local_store(
     store_root: Path,
     *,
     source_filter: set[str] | None = None,
+    year_filter: set[int] | None = None,
     updated_at: str | None = None,
 ) -> dict[str, Any]:
     """Scan local Layer-1 ``store/`` files and compute v2 manifest entries."""
@@ -447,16 +472,13 @@ def scan_local_store(
             src_name = src_dir.name.split("=", 1)[1]
             if source_filter is not None and src_name not in source_filter:
                 continue
-            for yr_dir in sorted(src_dir.glob("year=*")):
-                data_file = yr_dir / "data.parquet"
-                if not data_file.exists():
-                    continue
-                year_str = yr_dir.name.split("=", 1)[1]
-                rel = f"production/source={src_name}/year={year_str}/data.parquet"
-                src_entry = result.setdefault(src_name, _source_metadata(src_name, ts))
-                src_entry["production"][year_str] = mirror.compute_partition_stats(
-                    data_file, rel, updated_at=ts
-                )
+            _scan_source_production(
+                src_dir,
+                src_name,
+                result,
+                year_filter=year_filter,
+                updated_at=ts,
+            )
 
     _scan_local_geo(store_root, result, source_filter=source_filter, updated_at=ts)
     return result
@@ -537,6 +559,110 @@ def _diff_local_uploads(
     return uploads, skipped
 
 
+def _validate_publish_options(
+    *,
+    prune_legacy: bool,
+    selected_sources: list[str] | None,
+    selected_years: Sequence[int] | None,
+) -> None:
+    if not prune_legacy:
+        return
+    if selected_sources is not None:
+        raise ValueError(
+            "--prune-legacy cannot be combined with selected_sources; "
+            "pruning requires a full-store publish"
+        )
+    if selected_years is not None:
+        raise ValueError(
+            "--prune-legacy cannot be combined with selected_years; "
+            "pruning requires a full-history publish"
+        )
+
+
+def _missing_registered_sources(local_sources: dict[str, Any]) -> list[str]:
+    return sorted(set(sources.available()) - set(local_sources))
+
+
+def _missing_remote_partitions(
+    local_sources: dict[str, Any],
+    remote_sources: dict[str, Any],
+) -> list[str]:
+    missing: list[str] = []
+    for src_name, src_data in sorted(remote_sources.items()):
+        remote_years = set((src_data.get("production") or {}).keys())
+        local_years = set((local_sources.get(src_name, {}).get("production") or {}).keys())
+        for yr in sorted(remote_years - local_years):
+            missing.append(f"{src_name}/{yr}")
+    return missing
+
+
+def _validate_prune_legacy_store(
+    local_sources: dict[str, Any],
+    remote_manifest: dict[str, Any] | None,
+) -> None:
+    missing_reg = _missing_registered_sources(local_sources)
+    if missing_reg:
+        raise ValueError(
+            "--prune-legacy requires all registered sources in the local store so untouched "
+            f"sources are not deleted from the mirror (missing: {', '.join(missing_reg)})"
+        )
+    if (
+        remote_manifest is None
+        or remote_manifest.get("schema_version") != mirror.MANIFEST_SCHEMA_VERSION
+    ):
+        return
+    remote_sources = remote_manifest.get("sources") or {}
+    missing_remote = sorted(set(remote_sources) - set(local_sources))
+    if missing_remote:
+        raise ValueError(
+            "--prune-legacy cannot proceed because remote source(s) are missing from the "
+            f"local store: {', '.join(missing_remote)}"
+        )
+    missing_parts = _missing_remote_partitions(local_sources, remote_sources)
+    if missing_parts:
+        raise ValueError(
+            "--prune-legacy requires full production history locally; missing remote "
+            f"partition(s): {', '.join(missing_parts)}"
+        )
+
+
+def _resolve_card_writes(
+    *,
+    prune_legacy: bool,
+    remote_manifest: dict[str, Any] | None,
+    update_card: bool,
+    changed_card_files: set[str] | None,
+) -> tuple[bool, bool]:
+    if prune_legacy or remote_manifest is None:
+        return True, True
+    if not update_card:
+        return False, False
+    write_readme = True if changed_card_files is None else "README.md" in changed_card_files
+    write_license = True if changed_card_files is None else "LICENSE" in changed_card_files
+    return write_readme, write_license
+
+
+def _check_publish_sanity(
+    local_sources: dict[str, Any],
+    baseline: dict[str, Any] | None,
+    *,
+    force: bool,
+    force_sources: Iterable[str] | None,
+) -> None:
+    if force:
+        return
+    violations = mirror.check_sanity_gate(local_sources, baseline)
+    forced = set(force_sources or ())
+    blocking = [v for v in violations if v.split("/", 1)[0] not in forced]
+    if blocking:
+        bad_sources = tuple(sorted({v.split("/", 1)[0] for v in blocking if "/" in v}))
+        details = "\n  - ".join(blocking)
+        raise SanityGateError(
+            f"sanity gate failed (pass --force-sources or --force to override):\n  - {details}",
+            failed_sources=bad_sources,
+        )
+
+
 def plan_publish_operations(
     store_root: Path,
     local_sources: dict[str, Any],
@@ -545,6 +671,7 @@ def plan_publish_operations(
     remote_files: list[str] | None = None,
     prune_legacy: bool = False,
     force: bool = False,
+    force_sources: Iterable[str] | None = None,
     update_card: bool = False,
     changed_card_files: set[str] | None = None,
     updated_at: str | None = None,
@@ -553,25 +680,21 @@ def plan_publish_operations(
     if not local_sources:
         raise ValueError(f"no Layer-1 Parquet files found in {store_root}")
 
-    if (
+    is_v2_remote = (
         remote_manifest is not None
-        and remote_manifest.get("schema_version") != mirror.MANIFEST_SCHEMA_VERSION
-        and not prune_legacy
-    ):
+        and remote_manifest.get("schema_version") == mirror.MANIFEST_SCHEMA_VERSION
+    )
+    if remote_manifest is not None and not is_v2_remote and not prune_legacy:
         raise mirror.MirrorError(
             f"remote mirror manifest has schema_version={remote_manifest.get('schema_version')!r}; "
             "pass --prune-legacy to replace legacy v1 data with v2"
         )
 
-    baseline = None if prune_legacy else remote_manifest
-    violations = mirror.check_sanity_gate(local_sources, baseline)
-    if violations and not force:
-        bad_sources = tuple(sorted({v.split("/", 1)[0] for v in violations if "/" in v}))
-        details = "\n  - ".join(violations)
-        raise SanityGateError(
-            f"sanity gate failed (pass --force to override):\n  - {details}",
-            failed_sources=bad_sources,
-        )
+    if prune_legacy:
+        _validate_prune_legacy_store(local_sources, remote_manifest)
+
+    baseline = remote_manifest if is_v2_remote else None
+    _check_publish_sanity(local_sources, baseline, force=force, force_sources=force_sources)
 
     remote_entries = _remote_entry_map(baseline)
     uploads, skipped = _diff_local_uploads(store_root, local_sources, remote_entries)
@@ -587,16 +710,12 @@ def plan_publish_operations(
         keep = _PRESERVED_ROOT_FILES | _manifest_paths(merged)
         deletes = sorted(f for f in remote_files if f not in keep and not f.startswith("."))
 
-    force_card = prune_legacy or remote_manifest is None
-    if force_card:
-        write_readme = True
-        write_license = True
-    elif update_card:
-        write_readme = True if changed_card_files is None else "README.md" in changed_card_files
-        write_license = True if changed_card_files is None else "LICENSE" in changed_card_files
-    else:
-        write_readme = False
-        write_license = False
+    write_readme, write_license = _resolve_card_writes(
+        prune_legacy=prune_legacy,
+        remote_manifest=remote_manifest,
+        update_card=update_card,
+        changed_card_files=changed_card_files,
+    )
     return PublishPlan(
         uploads=tuple(uploads),
         skipped=tuple(skipped),
@@ -805,6 +924,7 @@ def _plan_and_commit(
     target_repo: str,
     dry_run: bool,
     force: bool,
+    force_sources: Iterable[str] | None,
     prune_legacy: bool,
     update_card: bool,
     message: str | None,
@@ -829,6 +949,7 @@ def _plan_and_commit(
             remote_files=remote_files,
             prune_legacy=prune_legacy,
             force=force,
+            force_sources=force_sources,
             update_card=update_card,
             changed_card_files=changed_cards,
         )
@@ -855,8 +976,10 @@ def publish_store(
     data_dir: str | Path | None = None,
     repo_id: str | None = None,
     selected_sources: list[str] | None = None,
+    selected_years: Iterable[int] | None = None,
     dry_run: bool = False,
     force: bool = False,
+    force_sources: Iterable[str] | None = None,
     prune_legacy: bool = False,
     update_card: bool = False,
     tag: str | None = None,
@@ -865,15 +988,32 @@ def publish_store(
     operation_classes: tuple[Any, Any] | None = None,
 ) -> PublishResult:
     """Scan local Layer-1 store, verify sanity gates, and atomically commit to Hugging Face."""
-    if prune_legacy and selected_sources is not None:
-        raise ValueError(
-            "--prune-legacy cannot be combined with selected_sources; "
-            "pruning requires a full-store publish"
-        )
+    years_list = list(selected_years) if selected_years is not None else None
+    forced_list = list(dict.fromkeys(force_sources)) if force_sources is not None else None
+    if forced_list:
+        unknown_forced = sorted(set(forced_list) - set(sources.available()))
+        if unknown_forced:
+            raise ValueError(
+                f"unknown source(s) in force_sources: {unknown_forced}; "
+                f"available: {sorted(sources.available())}"
+            )
+    _validate_publish_options(
+        prune_legacy=prune_legacy,
+        selected_sources=selected_sources,
+        selected_years=years_list,
+    )
     target_repo = mirror.resolve_mirror(repo_id)
     store_root = store.store_dir(data_dir)
     src_filter = set(selected_sources) if selected_sources is not None else None
-    local_sources = scan_local_store(store_root, source_filter=src_filter)
+    yr_filter = set(years_list) if years_list is not None else None
+    local_sources = scan_local_store(store_root, source_filter=src_filter, year_filter=yr_filter)
+    if prune_legacy:
+        missing_reg = _missing_registered_sources(local_sources)
+        if missing_reg:
+            raise ValueError(
+                "--prune-legacy requires all registered sources in the local store so untouched "
+                f"sources are not deleted from the mirror (missing: {', '.join(missing_reg)})"
+            )
     hf_api, add_cls, delete_cls = _resolve_hf_client(api, operation_classes)
 
     plan, commit_info = _plan_and_commit(
@@ -885,6 +1025,7 @@ def publish_store(
         target_repo=target_repo,
         dry_run=dry_run,
         force=force,
+        force_sources=forced_list,
         prune_legacy=prune_legacy,
         update_card=update_card,
         message=message,
@@ -913,13 +1054,15 @@ def publish_store(
         )
 
     # Emit before create_tag so a transient tag error never masks a live mirror update.
+    commit_oid = getattr(commit_info, "oid", None)
     _emit_github_output("changed", "true")
+    if commit_oid:
+        _emit_github_output("commit_oid", str(commit_oid))
     if tag:
-        commit_oid = getattr(commit_info, "oid", None)
         tag_kwargs: dict[str, Any] = {"repo_id": target_repo, "repo_type": "dataset", "tag": tag}
         if commit_oid:
             tag_kwargs["revision"] = commit_oid
-        hf_api.create_tag(**tag_kwargs, exist_ok=True)
+        hf_api.create_tag(**tag_kwargs, exist_ok=False)
     return PublishResult(
         repo_id=target_repo,
         changed=True,
@@ -927,6 +1070,7 @@ def publish_store(
         skipped=len(plan.skipped),
         deleted=len(plan.deletes),
         commit_url=getattr(commit_info, "commit_url", None),
+        commit_oid=str(commit_oid) if commit_oid else None,
         dry_run=False,
     )
 
@@ -944,6 +1088,20 @@ def _parse_source_filter(raw: str | None) -> list[str] | None:
     return list(dict.fromkeys(chosen))
 
 
+def _parse_year_filter(raw: str | None) -> list[int] | None:
+    if raw is None:
+        return None
+    parts = [s.strip() for s in raw.split(",") if s.strip()]
+    if not parts:
+        raise ValueError("--years must list at least one integer year")
+    years: list[int] = []
+    for part in parts:
+        if not part.isdigit():
+            raise ValueError(f"invalid year in --years: {part!r}")
+        years.append(int(part))
+    return list(dict.fromkeys(years))
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Publish ogprod v2 store to Hugging Face mirror.")
     parser.add_argument("--data-dir", type=Path, default=None, help="Local ogprod data directory.")
@@ -953,8 +1111,22 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Comma-separated subset of sources to publish (default: all local sources).",
     )
+    parser.add_argument(
+        "--years",
+        default=None,
+        help="Comma-separated subset of production years to publish (default: all local years).",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Plan publish without committing.")
-    parser.add_argument("--force", action="store_true", help="Override sanity-gate failures.")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Override sanity-gate failures for all sources.",
+    )
+    parser.add_argument(
+        "--force-sources",
+        default=None,
+        help="Comma-separated subset of sources to override sanity-gate failures for.",
+    )
     parser.add_argument(
         "--prune-legacy",
         action="store_true",
@@ -985,12 +1157,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         selected = _parse_source_filter(args.sources)
+        selected_years = _parse_year_filter(args.years)
+        forced = _parse_source_filter(args.force_sources)
         result = publish_store(
             data_dir=args.data_dir,
             repo_id=args.repo,
             selected_sources=selected,
+            selected_years=selected_years,
             dry_run=args.dry_run,
             force=args.force,
+            force_sources=forced,
             prune_legacy=args.prune_legacy,
             update_card=args.update_card,
             tag=args.tag,

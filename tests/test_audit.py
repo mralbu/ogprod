@@ -251,9 +251,7 @@ def test_audit_store_reports_corrupt_parquet_without_crashing(tmp_path: Path) ->
 
 
 def test_shared_base_post_retry_and_arcgis_pagination(tmp_path: Path) -> None:
-    import json
-
-    calls = {"post": 0, "pages": 0}
+    calls = {"post": 0, "pages": 0, "inf": 0}
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         url = str(request.url)
@@ -263,12 +261,13 @@ def test_shared_base_post_retry_and_arcgis_pagination(tmp_path: Path) -> None:
                 return httpx2.Response(503, text="busy")
             return httpx2.Response(200, json={"ok": True})
         if "/infinite" in url:
+            calls["inf"] += 1
             return httpx2.Response(
                 200,
                 json={
                     "type": "FeatureCollection",
                     "exceededTransferLimit": True,
-                    "features": [{"type": "Feature", "properties": {"id": 1}}],
+                    "features": [{"type": "Feature", "properties": {"id": calls["inf"]}}],
                 },
             )
         if "/paginated" in url:
@@ -318,6 +317,135 @@ def test_shared_base_post_retry_and_arcgis_pagination(tmp_path: Path) -> None:
             max_pages=2,
             label="Test",
         )
+
+
+def test_arcgis_pagination_missing_exceeded_flag_and_stall_detection(tmp_path: Path) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if "/stalled" in url:
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "features": [{"type": "Feature", "properties": {"id": 99}}],
+                },
+            )
+        if "/no-flag" in url:
+            if "resultOffset=0" in url:
+                # Server maxRecordCount=1 < page_size=2000 and omits exceededTransferLimit.
+                return httpx2.Response(
+                    200,
+                    json={
+                        "type": "FeatureCollection",
+                        "features": [{"type": "Feature", "properties": {"id": 10}}],
+                    },
+                )
+            if "resultOffset=1" in url:
+                return httpx2.Response(
+                    200,
+                    json={
+                        "type": "FeatureCollection",
+                        "features": [{"type": "Feature", "properties": {"id": 20}}],
+                    },
+                )
+            return httpx2.Response(200, json={"type": "FeatureCollection", "features": []})
+        return httpx2.Response(404)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    dl_no_flag = base.fetch_arcgis_paginated(
+        client,
+        "https://example.test/no-flag?f=geojson",
+        tmp_path / "no_flag.geojson",
+        page_size=2_000,
+        label="NoFlag",
+    )
+    no_flag_data = json.loads(dl_no_flag.path.read_text(encoding="utf-8"))
+    assert [f["properties"]["id"] for f in no_flag_data["features"]] == [10, 20]
+
+    with pytest.raises(ValueError, match="pagination stalled"):
+        base.fetch_arcgis_paginated(
+            client,
+            "https://example.test/stalled?f=geojson",
+            tmp_path / "stalled.geojson",
+            page_size=2_000,
+            label="Stalled",
+        )
+
+
+def test_fetch_wfs_geojson_pagination_and_truncation_checks(tmp_path: Path) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if "/paged" in url:
+            if "startIndex=2" in url:
+                return httpx2.Response(
+                    200,
+                    json={
+                        "type": "FeatureCollection",
+                        "numberMatched": 3,
+                        "features": [{"type": "Feature", "properties": {"id": 3}}],
+                    },
+                )
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "crs": {"type": "name", "properties": {"name": "EPSG:23031"}},
+                    "numberMatched": 3,
+                    "features": [
+                        {"type": "Feature", "properties": {"id": 1}},
+                        {"type": "Feature", "properties": {"id": 2}},
+                    ],
+                },
+            )
+        if "/truncated" in url:
+            if "startIndex=" in url:
+                return httpx2.Response(
+                    200,
+                    json={"type": "FeatureCollection", "numberMatched": 10, "features": []},
+                )
+            return httpx2.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "numberMatched": 10,
+                    "features": [{"type": "Feature", "properties": {"id": 1}}],
+                },
+            )
+        return httpx2.Response(404)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    dl = base.fetch_wfs_geojson(
+        client,
+        "https://example.test/paged?service=WFS",
+        tmp_path / "wfs.geojson",
+        page_size=2,
+        label="Demo",
+    )
+    payload = json.loads(dl.path.read_text(encoding="utf-8"))
+    assert [f["properties"]["id"] for f in payload["features"]] == [1, 2, 3]
+    assert payload["crs"]["properties"]["name"] == "EPSG:23031"
+
+    with pytest.raises(ValueError, match="WFS truncated: expected 10 features, got 1"):
+        base.fetch_wfs_geojson(
+            client,
+            "https://example.test/truncated?service=WFS",
+            tmp_path / "trunc.geojson",
+            page_size=2,
+            label="Demo",
+        )
+
+
+def test_audit_store_rejects_unknown_or_missing_source(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unknown source 'brzil'"):
+        audit.audit_store(tmp_path, source="brzil")
+    with pytest.raises(ValueError, match="has no data in store"):
+        audit.audit_store(tmp_path, source="brazil")
+
+    res = CliRunner().invoke(
+        cli, ["audit", "--source", "brzil", "--data-dir", str(tmp_path)], prog_name=APP_NAME
+    )
+    assert res.exit_code == 1
+    assert "unknown source 'brzil'" in res.output
 
 
 def test_audit_store_source_filter_skips_unrelated_corrupt_partitions(tmp_path: Path) -> None:

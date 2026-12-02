@@ -84,8 +84,65 @@ export function buildWellQuerySql(urls: readonly string[], wellId: string): stri
 }
 
 interface DuckDbHandle {
-  query(sql: string): Promise<MonthlyPoint[]>;
+  query(sql: string, signal?: AbortSignal): Promise<MonthlyPoint[]>;
   cancel(): Promise<void>;
+}
+
+export interface DuckDbSendConnection {
+  send(sql: string): Promise<AsyncIterable<{ toArray(): { toJSON(): unknown }[] }>>;
+  cancelSent(): Promise<boolean>;
+}
+
+const WELL_RATE_COLS = [
+  "oil_prod",
+  "condensate_prod",
+  "ngl_prod",
+  "gas_prod",
+  "water_prod",
+  "water_inj",
+  "gas_inj",
+  "co2_inj",
+] as const;
+
+export async function executeCancellableWellQuery(
+  conn: DuckDbSendConnection,
+  sql: string,
+  signal?: AbortSignal,
+): Promise<MonthlyPoint[]> {
+  const onAbort = () => {
+    void conn.cancelSent().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const reader = await conn.send(sql);
+    const rows: MonthlyPoint[] = [];
+    for await (const batch of reader) {
+      if (signal?.aborted) {
+        await conn.cancelSent().catch(() => undefined);
+        throw new DOMException("Aborted", "AbortError");
+      }
+      for (const raw of batch.toArray()) {
+        const obj = raw.toJSON() as Record<string, unknown>;
+        const point: MonthlyPoint = { p: String(obj.p ?? "") };
+        for (const col of WELL_RATE_COLS) {
+          const v = obj[col];
+          if (typeof v === "number" && Number.isFinite(v)) {
+            point[col] = v;
+          }
+        }
+        rows.push(point);
+      }
+    }
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    return rows;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 let duckdbPromise: Promise<DuckDbHandle> | null = null;
@@ -116,30 +173,8 @@ async function getDuckDb(): Promise<DuckDbHandle> {
       const conn = await db.connect();
 
       return {
-        async query(sql: string): Promise<MonthlyPoint[]> {
-          const result = await conn.query(sql);
-          const rows: MonthlyPoint[] = [];
-          for (const raw of result.toArray()) {
-            const obj = raw.toJSON() as Record<string, unknown>;
-            const point: MonthlyPoint = { p: String(obj.p ?? "") };
-            for (const col of [
-              "oil_prod",
-              "condensate_prod",
-              "ngl_prod",
-              "gas_prod",
-              "water_prod",
-              "water_inj",
-              "gas_inj",
-              "co2_inj",
-            ] as const) {
-              const v = obj[col];
-              if (typeof v === "number" && Number.isFinite(v)) {
-                point[col] = v;
-              }
-            }
-            rows.push(point);
-          }
-          return rows;
+        async query(sql: string, signal?: AbortSignal): Promise<MonthlyPoint[]> {
+          return executeCancellableWellQuery(conn, sql, signal);
         },
         async cancel(): Promise<void> {
           try {
@@ -217,7 +252,7 @@ export async function queryWellSeriesFromMirror(params: {
       throw new DOMException("Aborted", "AbortError");
     }
     const sql = buildWellQuerySql(urls, params.wellId);
-    const rows = await db.query(sql);
+    const rows = await db.query(sql, signal);
     if (signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }

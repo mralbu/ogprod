@@ -90,5 +90,13 @@ export function UtilizationChart({ rows, height = 160 }: UtilizationChartProps) 
     );
   }, [rows]);
 
-  return <div ref={containerRef} style={{ height }} className="w-full" />;
+  return (
+    <div
+      ref={containerRef}
+      role="img"
+      aria-label="Oil capacity utilization chart (actual divided by nameplate capacity)"
+      style={{ height }}
+      className="w-full"
+    />
+  );
 }

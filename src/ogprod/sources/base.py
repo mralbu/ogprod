@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import tempfile
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 
 import geopandas as gpd
 import httpx2
@@ -31,6 +33,89 @@ USER_AGENT = "ogprod/0.1 (+https://github.com/mralbu/ogprod)"
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _DEFAULT_ARCGIS_MAX_PAGES = 500
 VALID_ENVIRONMENTS: frozenset[str] = frozenset({"onshore", "offshore"})
+
+_MULTI_DOT_THOUSANDS_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:\.\d{3}){2,}$")
+_SINGLE_DOT_THOUSANDS_RE = re.compile(r"^[+-]?[1-9]\d{0,2}\.\d{3}$")
+_MULTI_COMMA_THOUSANDS_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:,\d{3}){2,}$")
+
+
+def _classify_number_token(token: str) -> Literal["eu", "iso", "ambiguous", "neutral"]:
+    s = token.strip().replace("\xa0", "")
+    if not s:
+        return "neutral"
+    has_dot = "." in s
+    has_comma = "," in s
+    if has_dot and has_comma:
+        return "eu" if s.rfind(",") > s.rfind(".") else "iso"
+    if has_comma:
+        return "iso" if _MULTI_COMMA_THOUSANDS_RE.match(s) else "eu"
+    if has_dot:
+        if _MULTI_DOT_THOUSANDS_RE.match(s):
+            return "eu"
+        if _SINGLE_DOT_THOUSANDS_RE.match(s):
+            return "ambiguous"
+        return "iso"
+    return "neutral"
+
+
+def _coerce_numeric_text(val: object) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        text = val
+    else:
+        try:
+            if bool(pd.isna(val)):
+                return None
+        except TypeError, ValueError:
+            pass
+        text = str(val)
+    cleaned = text.strip().replace("\xa0", "")
+    return cleaned or None
+
+
+def detect_number_locale(
+    values: Iterable[object],
+    *,
+    default: Literal["eu", "iso"] = "iso",
+) -> Literal["eu", "iso"]:
+    """Infer column-wide number format (``eu`` comma-decimal vs ``iso`` dot-decimal).
+
+    Raises :class:`ValueError` if a column mixes unambiguous European and ISO formats.
+    """
+    has_eu = False
+    has_iso = False
+    for val in values:
+        text = _coerce_numeric_text(val)
+        if text is None:
+            continue
+        kind = _classify_number_token(text)
+        has_eu = has_eu or kind == "eu"
+        has_iso = has_iso or kind == "iso"
+        if has_eu and has_iso:
+            raise ValueError(
+                "mixed European (comma-decimal) and ISO (dot-decimal) number formats in column"
+            )
+    if has_eu:
+        return "eu"
+    if has_iso:
+        return "iso"
+    return default
+
+
+def parse_locale_float(value: object, *, locale: Literal["eu", "iso"]) -> float | None:
+    """Parse one numeric string using an explicit ``eu`` or ``iso`` locale."""
+    cleaned = _coerce_numeric_text(value)
+    if cleaned is None:
+        return None
+    normalized = (
+        cleaned.replace(".", "").replace(",", ".") if locale == "eu" else cleaned.replace(",", "")
+    )
+    try:
+        num = float(normalized)
+    except ValueError:
+        return None
+    return num if math.isfinite(num) else None
 
 
 def normalize_environment_filter(
@@ -206,13 +291,16 @@ def arcgis_exceeded_limit(payload: dict[str, Any]) -> bool | None:
 
 
 def arcgis_has_more_pages(payload: dict[str, Any], page_count: int, page_size: int) -> bool:
-    """Determine whether an ArcGIS ``resultOffset`` query has additional pages to fetch."""
+    """Determine whether an ArcGIS ``resultOffset`` query may have additional pages."""
+    del page_size
     if page_count == 0:
         return False
     exceeded = arcgis_exceeded_limit(payload)
     if exceeded is not None:
         return exceeded
-    return page_count >= page_size
+    # When exceededTransferLimit is omitted, server maxRecordCount may be < page_size;
+    # probe the next offset until an empty page confirms completion.
+    return True
 
 
 def fetch_arcgis_paginated(
@@ -228,6 +316,7 @@ def fetch_arcgis_paginated(
 ) -> DownloadResult:
     """Paginate an ArcGIS REST query with ``resultOffset`` into a single JSON file."""
     features: list[dict[str, Any]] = []
+    prev_page: list[dict[str, Any]] | None = None
     offset = 0
     sep = "&" if "?" in base_url else "?"
     for _ in range(max_pages):
@@ -237,9 +326,14 @@ def fetch_arcgis_paginated(
         )
         raw_feats = payload.get("features") or []
         page_feats = raw_feats if isinstance(raw_feats, list) else []
+        if page_feats and prev_page is not None and page_feats == prev_page:
+            raise error_cls(
+                f"{label} pagination stalled (repeated page at offset {offset}) for {base_url}"
+            )
         features.extend(page_feats)
         if not arcgis_has_more_pages(payload, len(page_feats), page_size):
             break
+        prev_page = page_feats
         offset += len(page_feats)
     else:
         raise error_cls(f"{label} pagination exceeded {max_pages} pages for {base_url}")
@@ -249,6 +343,90 @@ def fetch_arcgis_paginated(
         if feature_collection
         else {"features": features}
     )
+    return write_json_download(merged, dest, base_url)
+
+
+def _wfs_total_matched(payload: dict[str, Any]) -> int | None:
+    for key in ("numberMatched", "totalFeatures"):
+        val = payload.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            return val
+    return None
+
+
+def _fetch_wfs_page(
+    client: httpx2.Client,
+    url: str,
+    *,
+    label: str,
+    error_cls: type[Exception],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    payload = get_with_retry(client, url).json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
+        raise error_cls(f"{label} WFS returned invalid GeoJSON payload")
+    return payload, payload["features"]
+
+
+def _wfs_page_done(
+    *,
+    total: int | None,
+    collected: int,
+    page_count: int,
+    page_size: int,
+) -> bool:
+    if total is not None:
+        return collected >= total
+    return page_count < page_size
+
+
+def fetch_wfs_geojson(
+    client: httpx2.Client,
+    base_url: str,
+    dest: Path,
+    *,
+    page_size: int = 10_000,
+    max_pages: int = 100,
+    label: str = "WFS",
+    error_cls: type[Exception] = ValueError,
+) -> DownloadResult:
+    """Fetch a WFS 2.0.0 GeoJSON layer with ``numberMatched`` verification and pagination."""
+    payload, page_feats = _fetch_wfs_page(client, base_url, label=label, error_cls=error_cls)
+    crs = payload.get("crs")
+    total = _wfs_total_matched(payload)
+    features = list(page_feats)
+    prev_page: list[dict[str, Any]] = page_feats
+
+    if not _wfs_page_done(
+        total=total, collected=len(features), page_count=len(page_feats), page_size=page_size
+    ):
+        sep = "&" if "?" in base_url else "?"
+        for _ in range(1, max_pages):
+            next_url = f"{base_url}{sep}startIndex={len(features)}&count={page_size}"
+            _, page_feats = _fetch_wfs_page(client, next_url, label=label, error_cls=error_cls)
+            if not page_feats:
+                break
+            if page_feats == prev_page:
+                raise error_cls(
+                    f"{label} WFS pagination stalled (repeated page at startIndex={len(features)})"
+                )
+            features.extend(page_feats)
+            prev_page = page_feats
+            if _wfs_page_done(
+                total=total,
+                collected=len(features),
+                page_count=len(page_feats),
+                page_size=page_size,
+            ):
+                break
+        else:
+            raise error_cls(f"{label} WFS pagination exceeded {max_pages} pages for {base_url}")
+
+    if total is not None and len(features) < total:
+        raise error_cls(f"{label} WFS truncated: expected {total} features, got {len(features)}")
+
+    merged: dict[str, Any] = {"type": "FeatureCollection", "features": features}
+    if crs is not None:
+        merged["crs"] = crs
     return write_json_download(merged, dest, base_url)
 
 
