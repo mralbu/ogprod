@@ -86,6 +86,13 @@ run *args:
 skill-install dir="":
     @uv run ogprod skill --install {{ if dir != "" { "--skills-dir " + quote(dir) } else { "" } }}
 
+# --- Website ---
+
+# Serve the web explorer locally with Vite
+[group('site')]
+dev:
+    npm --prefix site run dev
+
 # --- Release ---
 
 # Build wheel and sdist into dist/ (ignoring [tool.uv.sources])

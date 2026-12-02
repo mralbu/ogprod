@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -266,6 +266,111 @@ describe("TopBar", () => {
     expect(options).not.toContain("US (AK) (US)");
   });
 
+  it("returns to the all-sources overview through the logo or Control+Home", async () => {
+    mockLoadSearchIndex.mockResolvedValue([]);
+    const onSelectSource = vi.fn();
+    render(
+      <TopBar
+        sources={SEVEN_SOURCES.slice(0, 2)}
+        activeSource="norway"
+        onSelectSource={onSelectSource}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByRole("combobox", {
+      name: "Search countries, fields, FPSOs, and wells",
+    });
+    fireEvent.change(input, { target: { value: "Norway" } });
+    await waitFor(() => {
+      expect(screen.getByRole("listbox")).toBeTruthy();
+    });
+
+    const homeLink = screen.getByRole("link", { name: "Go to ogprod overview" });
+    expect(homeLink.getAttribute("href")).toBe("/");
+    expect(homeLink.getAttribute("aria-keyshortcuts")).toBe("Control+Home");
+    fireEvent.click(homeLink);
+
+    expect(onSelectSource).toHaveBeenCalledWith(null);
+    expect((input as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    fireEvent.change(input, { target: { value: "Norway" } });
+    await waitFor(() => {
+      expect(screen.getByRole("listbox")).toBeTruthy();
+    });
+    fireEvent.keyDown(input, { key: "Home", ctrlKey: true });
+
+    expect(onSelectSource).toHaveBeenNthCalledWith(2, null);
+    expect((input as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("focuses and clears search with slash and removes focus with Escape", async () => {
+    mockLoadSearchIndex.mockResolvedValue([]);
+    render(
+      <TopBar
+        sources={SEVEN_SOURCES}
+        activeSource={null}
+        onSelectSource={vi.fn()}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByRole("combobox", {
+      name: "Search countries, fields, FPSOs, and wells",
+    });
+    expect(input.getAttribute("aria-keyshortcuts")).toBe("/");
+    expect(screen.getByText("/").getAttribute("aria-hidden")).toBe("true");
+    fireEvent.change(input, { target: { value: "Norway" } });
+    expect(screen.queryByText("/")).toBeNull();
+    fireEvent.keyDown(document, { key: "/" });
+
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByText("/")).toBeTruthy();
+    expect((input as HTMLInputElement).value).toBe("");
+    await waitFor(() => {
+      expect(screen.getByText("No matching countries or entities.")).toBeTruthy();
+    });
+    expect(mockLoadSearchIndex).toHaveBeenCalledOnce();
+
+    fireEvent.change(input, { target: { value: "Norway" } });
+    fireEvent.keyDown(input, { key: "/" });
+    expect((input as HTMLInputElement).value).toBe("");
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(document.activeElement).not.toBe(input);
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("does not steal slash from editable controls or modified shortcuts", () => {
+    render(
+      <TopBar
+        sources={SEVEN_SOURCES}
+        activeSource={null}
+        onSelectSource={vi.fn()}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={vi.fn()}
+      />,
+    );
+
+    const units = screen.getByRole("combobox", { name: "Units" });
+    (units as HTMLElement).focus();
+    fireEvent.keyDown(units, { key: "/" });
+    fireEvent.keyDown(document, { key: "/", ctrlKey: true });
+    fireEvent.keyDown(document, { key: "/", metaKey: true });
+    fireEvent.keyDown(document, { key: "/", altKey: true });
+
+    expect(document.activeElement).toBe(units);
+    expect(mockLoadSearchIndex).not.toHaveBeenCalled();
+  });
+
   it("pre-normalizes search index, caps results at 14, and supports keyboard navigation", async () => {
     const entries: SearchEntry[] = Array.from({ length: 20 }, (_, i) => ({
       t: "field",
@@ -289,9 +394,9 @@ describe("TopBar", () => {
       />,
     );
 
-    const input = screen.getByPlaceholderText("Search fields, FPSOs, wells…");
+    const input = screen.getByPlaceholderText("Search…");
     expect(input.getAttribute("role")).toBe("combobox");
-    expect(input.getAttribute("aria-label")).toBe("Search fields, FPSOs, and wells");
+    expect(input.getAttribute("aria-label")).toBe("Search countries, fields, FPSOs, and wells");
     fireEvent.focus(input);
 
     await waitFor(() => {
@@ -311,6 +416,82 @@ describe("TopBar", () => {
 
     expect(onSelectSearchEntry).toHaveBeenCalledWith(entries[1]);
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("selects a country search result through the source toggle handler", async () => {
+    mockLoadSearchIndex.mockResolvedValue([]);
+    const onSelectSource = vi.fn();
+    const onSelectSearchEntry = vi.fn();
+    const twoSources = SEVEN_SOURCES.slice(0, 2);
+    const { rerender } = render(
+      <TopBar
+        sources={twoSources}
+        activeSource={null}
+        onSelectSource={onSelectSource}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={onSelectSearchEntry}
+      />,
+    );
+
+    const input = screen.getByRole("combobox", {
+      name: "Search countries, fields, FPSOs, and wells",
+    });
+    fireEvent.change(input, { target: { value: "Norway" } });
+    await waitFor(() => {
+      expect(screen.getByText("COUNTRY")).toBeTruthy();
+    });
+    expect(screen.getByRole("option", { name: /Norway/ }).textContent).toContain("Norway (NO)");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSelectSource).toHaveBeenCalledWith("norway");
+    expect(onSelectSearchEntry).not.toHaveBeenCalled();
+    expect((input as HTMLInputElement).value).toBe("Norway (NO)");
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    rerender(
+      <TopBar
+        sources={twoSources}
+        activeSource="norway"
+        onSelectSource={onSelectSource}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={onSelectSearchEntry}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Norway/ }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("matches sub-national sources by full country name", async () => {
+    mockLoadSearchIndex.mockResolvedValue([]);
+    const onSelectSource = vi.fn();
+    render(
+      <TopBar
+        sources={SEVEN_SOURCES}
+        activeSource={null}
+        onSelectSource={onSelectSource}
+        unitSystem="oilfield_e3m3"
+        onChangeUnits={vi.fn()}
+        onSelectSearchEntry={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByRole("combobox", {
+      name: "Search countries, fields, FPSOs, and wells",
+    });
+    fireEvent.change(input, { target: { value: "United States" } });
+    await waitFor(() => {
+      expect(screen.getByRole("listbox")).toBeTruthy();
+    });
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getByRole("option", { name: /US \(GoM\)/ })).toBeTruthy();
+    const akOption = listbox.getByRole("option", { name: /US \(AK\)/ });
+    expect(akOption).toBeTruthy();
+
+    fireEvent.click(akOption);
+    expect(onSelectSource).toHaveBeenCalledWith("us-ak");
   });
 
   it("sets aria-pressed on source switcher pills and surfaces retryable search errors", async () => {
@@ -340,13 +521,15 @@ describe("TopBar", () => {
       "false",
     );
 
-    const input = screen.getByRole("combobox", { name: "Search fields, FPSOs, and wells" });
+    const input = screen.getByRole("combobox", {
+      name: "Search countries, fields, FPSOs, and wells",
+    });
     fireEvent.focus(input);
 
     await waitFor(() => {
       expect(screen.getByText("Unable to load search index.")).toBeTruthy();
     });
-    expect(screen.queryByText("No matching entities.")).toBeNull();
+    expect(screen.queryByText("No matching countries or entities.")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
@@ -374,7 +557,9 @@ describe("TopBar", () => {
       />,
     );
 
-    const input = screen.getByRole("combobox", { name: "Search fields, FPSOs, and wells" });
+    const input = screen.getByRole("combobox", {
+      name: "Search countries, fields, FPSOs, and wells",
+    });
     fireEvent.focus(input);
     await waitFor(() => {
       const listbox = screen.getByRole("listbox", { name: "Search results" });

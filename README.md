@@ -89,7 +89,8 @@ Export Layer-2 static assets (rollups, search index, `meta.json`, `llms.txt`, an
 
 ```sh
 uv run ogprod export-web --sync-mirror --out-dir site/public/data --data-dir ./data
-npm --prefix site ci && npm --prefix site run dev
+npm --prefix site ci
+just dev
 ```
 
 See [docs/data-architecture.md](docs/data-architecture.md) for the full storage layout, all 11 built-in source connectors, and the static web export contract, and [docs/data-sources.md](docs/data-sources.md) for the researched global survey of candidate countries and regulators.

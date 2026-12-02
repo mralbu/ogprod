@@ -28,6 +28,9 @@ just complexity          # complexity and maintainability per function/module (r
 just run ...             # run the CLI, e.g. just run --help
 just skill-install       # install SKILL.md into ~/.claude/skills
 
+# Website
+just dev                 # serve the web explorer locally with Vite
+
 # Release
 just build               # wheel and sdist in dist/
 just smoke               # install the built wheel in a clean environment and verify it

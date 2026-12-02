@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadSearchIndex } from "../lib/dataClient";
 import {
   formatCountryName,
@@ -27,6 +27,15 @@ interface IndexedSearchEntry {
   f: string;
   b: string;
 }
+
+interface CountrySearchResult {
+  t: "country";
+  s: string;
+  id: string;
+  n: string;
+}
+
+type TopBarSearchResult = SearchEntry | CountrySearchResult;
 
 const MAX_SEARCH_RESULTS = 14;
 const SEARCH_LISTBOX_ID = "global-search-listbox";
@@ -68,6 +77,7 @@ export function TopBar({
   const [loadingIndex, setLoadingIndex] = useState(false);
   const [indexError, setIndexError] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const ensureIndex = () => {
     if (index !== null || loadingIndex) return;
@@ -86,6 +96,13 @@ export function TopBar({
       });
   };
 
+  const goHome = useCallback(() => {
+    onSelectSource(null);
+    setQuery("");
+    setOpen(false);
+    setActiveIndex(-1);
+  }, [onSelectSource]);
+
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
@@ -96,10 +113,52 @@ export function TopBar({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
 
+  useEffect(() => {
+    const onDocKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Home" && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        goHome();
+        return;
+      }
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      const isSearchInput = target === searchInputRef.current;
+      if (
+        !isSearchInput &&
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('input, textarea, select, [contenteditable="true"]'))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setQuery("");
+      setActiveIndex(-1);
+      setOpen(true);
+      searchInputRef.current?.focus();
+    };
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => document.removeEventListener("keydown", onDocKeyDown);
+  }, [goHome]);
+
   const results = useMemo(() => {
     if (!index) return [];
     const q = query.trim().toLowerCase();
-    const matches: SearchEntry[] = [];
+    const matches: TopBarSearchResult[] = [];
+    if (q) {
+      for (const source of sources) {
+        const label = formatSourceOptionLabel(source, sources);
+        if (
+          label.toLowerCase().includes(q) ||
+          source.id.toLowerCase().includes(q) ||
+          source.country.toLowerCase().includes(q)
+        ) {
+          matches.push({ t: "country", s: source.id, id: source.id, n: label });
+          if (matches.length >= MAX_SEARCH_RESULTS) return matches;
+        }
+      }
+    }
     for (let i = 0; i < index.length; i += 1) {
       const item = index[i];
       if (
@@ -114,14 +173,18 @@ export function TopBar({
       }
     }
     return matches;
-  }, [index, query]);
+  }, [index, query, sources]);
 
   useEffect(() => {
     setActiveIndex((prev) => (results.length === 0 ? -1 : Math.min(prev, results.length - 1)));
   }, [results]);
 
-  const selectResult = (entry: SearchEntry) => {
-    onSelectSearchEntry(entry);
+  const selectResult = (entry: TopBarSearchResult) => {
+    if (entry.t === "country") {
+      onSelectSource(entry.s);
+    } else {
+      onSelectSearchEntry(entry);
+    }
     setOpen(false);
     setActiveIndex(-1);
     setQuery(entry.n);
@@ -131,6 +194,7 @@ export function TopBar({
     if (e.key === "Escape") {
       setOpen(false);
       setActiveIndex(-1);
+      e.currentTarget.blur();
       return;
     }
     if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -165,7 +229,17 @@ export function TopBar({
   return (
     <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
       <div className="flex items-center gap-4">
-        <div className="flex items-center gap-2.5">
+        <a
+          href={window.location.pathname}
+          aria-label="Go to ogprod overview"
+          aria-keyshortcuts="Control+Home"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            goHome();
+          }}
+          className="flex items-center gap-2.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-700"
+        >
           <div className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-900 text-xs font-bold tracking-tight text-white">
             OG
           </div>
@@ -177,7 +251,7 @@ export function TopBar({
               Public Oil &amp; Gas Explorer
             </p>
           </div>
-        </div>
+        </a>
 
         {useDropdown ? (
           <label className="flex items-center gap-1.5 text-xs text-slate-500">
@@ -251,10 +325,12 @@ export function TopBar({
         <div ref={boxRef} className="relative w-full max-w-xs sm:w-72">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
+            ref={searchInputRef}
             id="global-search-input"
             type="text"
             role="combobox"
-            aria-label="Search fields, FPSOs, and wells"
+            aria-label="Search countries, fields, FPSOs, and wells"
+            aria-keyshortcuts="/"
             aria-expanded={open}
             aria-controls={SEARCH_LISTBOX_ID}
             aria-autocomplete="list"
@@ -271,9 +347,17 @@ export function TopBar({
               setOpen(true);
             }}
             onKeyDown={handleSearchKeyDown}
-            placeholder="Search fields, FPSOs, wells…"
+            placeholder="Search…"
             className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-cyan-700 focus:bg-white focus:outline-none"
           />
+          {!query && (
+            <kbd
+              aria-hidden="true"
+              className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 text-[11px] text-slate-400 sm:block"
+            >
+              /
+            </kbd>
+          )}
           {query && (
             <button
               type="button"
@@ -315,7 +399,7 @@ export function TopBar({
                 </div>
               ) : results.length === 0 ? (
                 <div role="status" aria-live="polite" className="px-3 py-2.5 text-xs text-slate-500">
-                  No matching entities.
+                  No matching countries or entities.
                 </div>
               ) : (
                 results.map((entry, idx) => (
@@ -334,21 +418,31 @@ export function TopBar({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span
-                          className={`inline-block shrink-0 rounded border px-1 py-0.5 text-[9px] font-semibold tracking-wider ${BADGE_CLASSES[entry.t]}`}
+                          className={`inline-block shrink-0 rounded border px-1 py-0.5 text-[9px] font-semibold tracking-wider ${
+                            entry.t === "country"
+                              ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                              : BADGE_CLASSES[entry.t]
+                          }`}
                         >
-                          {BADGE_LABELS[entry.t]}
+                          {entry.t === "country" ? "COUNTRY" : BADGE_LABELS[entry.t]}
                         </span>
                         <span className="truncate text-xs font-medium text-slate-900">
                           {entry.n}
                         </span>
                       </div>
                       <div className="mt-0.5 truncate text-[11px] text-slate-500">
-                        {formatCountryName(entry.s, sources)}
-                        {entry.b ? ` · ${entry.b}` : ""}
-                        {entry.f && entry.t !== "field" ? ` · ${entry.f}` : ""}
+                        {entry.t === "country" ? (
+                          "Switch to country overview"
+                        ) : (
+                          <>
+                            {formatCountryName(entry.s, sources)}
+                            {entry.b ? ` · ${entry.b}` : ""}
+                            {entry.f && entry.t !== "field" ? ` · ${entry.f}` : ""}
+                          </>
+                        )}
                       </div>
                     </div>
-                    {entry.lo !== undefined && entry.lo > 0 && (
+                    {entry.t !== "country" && entry.lo !== undefined && entry.lo > 0 && (
                       <span className="font-tabular shrink-0 text-[11px] text-slate-600">
                         {formatCompactNumber(convertRate(entry.lo, "oil_prod", unitSystem), 1)}{" "}
                         {unitLabelFor("oil_prod", unitSystem)}
