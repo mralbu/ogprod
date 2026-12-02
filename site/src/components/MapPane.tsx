@@ -1,3 +1,4 @@
+import type { FeatureCollection } from "geojson";
 import { Layers } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
@@ -60,7 +61,7 @@ function absolutePmtilesUrl(): string {
 
 function buildFallbackGeoJson(
   items: { lon: number | null; lat: number | null; [key: string]: unknown }[],
-): GeoJSON.FeatureCollection {
+): FeatureCollection {
   return {
     type: "FeatureCollection",
     features: items
