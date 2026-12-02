@@ -1,17 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFallbackLayers,
+  buildOceanTerrainLayers,
   buildSelectionFilter,
   buildVectorLayers,
   computeOverviewBounds,
   createDiamondSdfImage,
   FACILITY_ICON_ID,
   FALLBACK_BASEMAP,
+  findOceanInsertBeforeId,
+  getOverlayContrastForBasemap,
   getOverviewView,
   INITIAL_MAP_ZOOM,
   isLayerZoomHidden,
   MAP_LAYER_MIN_ZOOM,
   MOBILE_OVERVIEW_ZOOM,
+  OCEAN_DEM_SOURCE_ID,
+  OCEAN_HILLSHADE_LAYER_ID,
+  OCEAN_RELIEF_LAYER_ID,
   PRIMARY_BASEMAP,
   shouldTriggerBasemapFallback,
 } from "../lib/mapStyle";
@@ -178,5 +184,41 @@ describe("buildSelectionFilter", () => {
       ["get", "source"],
       "__none__",
     ]);
+  });
+});
+
+describe("ocean terrain basemap layers", () => {
+  it("builds color-relief and hillshade layers backed by the Seascape DEM source", () => {
+    const layers = buildOceanTerrainLayers();
+    expect(layers.map((l) => l.id)).toEqual([OCEAN_RELIEF_LAYER_ID, OCEAN_HILLSHADE_LAYER_ID]);
+    expect(layers[0]?.type).toBe("color-relief");
+    expect(layers[1]?.type).toBe("hillshade");
+    for (const layer of layers) {
+      if ("source" in layer) {
+        expect(layer.source).toBe(OCEAN_DEM_SOURCE_ID);
+      }
+    }
+  });
+
+  it("inserts ocean bathymetry immediately after water fill on Positron and VersaTiles", () => {
+    expect(
+      findOceanInsertBeforeId([{ id: "background" }, { id: "water" }, { id: "waterway" }]),
+    ).toBe("waterway");
+    expect(
+      findOceanInsertBeforeId([{ id: "water-ocean" }, { id: "water-river" }]),
+    ).toBe("water-river");
+    expect(
+      findOceanInsertBeforeId([{ id: "custom" }, { id: "fields-fill" }]),
+    ).toBe("fields-fill");
+    expect(findOceanInsertBeforeId([])).toBeUndefined();
+  });
+
+  it("ignores seascape-dem errors for basemap fallback and boosts contrast in ocean mode", () => {
+    expect(shouldTriggerBasemapFallback({ sourceId: OCEAN_DEM_SOURCE_ID }, true)).toBe(false);
+    const light = getOverlayContrastForBasemap("light");
+    const ocean = getOverlayContrastForBasemap("ocean");
+    expect(ocean.fieldFillOpacity).toBeGreaterThan(light.fieldFillOpacity);
+    expect(ocean.facilityHaloWidth).toBeGreaterThan(light.facilityHaloWidth);
+    expect(ocean.wellStrokeWidth).toBeGreaterThan(light.wellStrokeWidth);
   });
 });

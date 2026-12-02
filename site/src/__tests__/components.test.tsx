@@ -73,7 +73,11 @@ vi.mock("maplibre-gl", () => {
     addImage() {}
     setProjection() {}
     setStyle() {}
+    getStyle() {
+      return { layers: [{ id: "water" }, { id: "waterway" }] };
+    }
     setLayoutProperty() {}
+    setPaintProperty() {}
     setFilter() {}
     fitBounds() {}
     flyTo() {}
@@ -538,6 +542,28 @@ describe("MapPane popup DOM escaping", () => {
     expect(popupNode.querySelector("script")).toBeNull();
     expect(popupNode.textContent).toContain(xssPayload);
     expect(popupNode.textContent).toContain("<script>alert(2)</script>");
+  });
+
+  it("toggles between Light and Ocean basemap modes via the ocean terrain button", () => {
+    render(
+      <MapPane
+        meta={TEST_META}
+        activeSource={null}
+        selection={{ kind: "overview" }}
+        fieldsSummary={[]}
+        facilitiesSummary={[]}
+        onSelectEntity={vi.fn()}
+      />,
+    );
+
+    const oceanBtn = screen.getByRole("button", { name: "Toggle ocean terrain basemap" });
+    expect(oceanBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(oceanBtn);
+    expect(oceanBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(oceanBtn);
+    expect(oceanBtn.getAttribute("aria-pressed")).toBe("false");
   });
 });
 
