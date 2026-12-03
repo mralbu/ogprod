@@ -39,8 +39,8 @@ _LICENCE = "CC BY 4.0 — Secretaría de Energía de la Nación (datos.gob.ar)"
 _LICENCE_URL = "https://creativecommons.org/licenses/by/4.0/"
 
 _CKAN_PACKAGE_SHOW_URL = "https://datos.gob.ar/api/3/action/package_show"
-_PROD_DATASET_ID = "produccion-de-petroleo-y-gas-por-pozo"
-_FIELDS_DATASET_ID = "produccion-hidrocarburos-yacimientos"
+_PROD_DATASET_ID = "energia-produccion-petroleo-gas-por-pozo-capitulo-iv"
+_FIELDS_DATASET_ID = "energia-produccion-hidrocarburos---yacimientos"
 
 # Match standard yearly Capítulo IV CSVs only, skipping "(DDJJ abiertas y cerradas)"
 # lookalikes and summary/unconventional tables.

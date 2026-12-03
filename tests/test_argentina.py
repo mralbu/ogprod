@@ -332,9 +332,9 @@ def test_argentina_end_to_end_mock_ingest_audit_and_web_export(tmp_path: Path) -
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         url = str(request.url)
-        if "produccion-de-petroleo-y-gas-por-pozo" in url:
+        if "energia-produccion-petroleo-gas-por-pozo-capitulo-iv" in url:
             return httpx2.Response(200, json=prod_pkg)
-        if "produccion-hidrocarburos-yacimientos" in url:
+        if "energia-produccion-hidrocarburos---yacimientos" in url:
             return httpx2.Response(200, json=fields_pkg)
         if url.endswith("cap_iv_2024.csv"):
             return httpx2.Response(
