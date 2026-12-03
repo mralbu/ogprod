@@ -42,7 +42,7 @@ def test_argentina_metadata_and_adr_0011_defaults() -> None:
     assert conn.country_code == "AR"
     assert conn.publisher == "Secretaría de Energía"
     assert conn.entity_type is schema.EntityType.FIELD
-    assert conn.web_wells is False
+    assert conn.web_wells is True
     assert conn.search_all_wells is False
     assert "CC BY 4.0" in conn.licence
     assert conn.licence_url == "https://creativecommons.org/licenses/by/4.0/"
@@ -366,13 +366,16 @@ def test_argentina_end_to_end_mock_ingest_audit_and_web_export(tmp_path: Path) -
     assert report.ok, report.format_text()
     assert not report.warnings, report.format_text()
 
-    # ADR 0011: web_wells = False omits Argentina wells from Layer-2 search & tiles.
+    # ADR 0011: search_all_wells = False omits Argentina wells from search/index.json
+    # while web_wells = True includes well locations in ogprod.pmtiles.
     web_out = tmp_path / "web"
     export_web.export_web(data_dir=data_dir, out_dir=web_out, skip_tiles=True)
     search = json.loads((web_out / "search" / "index.json").read_text("utf-8"))
     assert any(item["t"] == "field" and item["s"] == "argentina" for item in search)
     assert not any(item["t"] == "well" and item["s"] == "argentina" for item in search)
-    assert export_web._well_tile_features(db.wells(source="argentina"), {}) == []
+    tile_feats = export_web._well_tile_features(db.wells(source="argentina"), {})
+    assert {f["properties"]["well_id"] for f in tile_feats} == {"130589", "200100"}
+    assert {f["properties"]["source"] for f in tile_feats} == {"argentina"}
 
 
 @settings(max_examples=40, deadline=None)

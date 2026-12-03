@@ -38,9 +38,12 @@ mirror) and Layer 2 (the static Web Explorer hosted on GitHub Pages) very differ
      onshore states, Western Canada — default to **field-level** production in the public
      Hugging Face mirror and Web Explorer (ingesting a publisher field rollup where available,
      or aggregating well rows to fields during ingestion) and omit high-volume `geo/wells`
-     from `search/index.json` (and from `ogprod.pmtiles` when `web_wells = False`, e.g.
-     `argentina`; `mexico` sets `web_wells = True` to display well locations on the map while
-     keeping `search_all_wells = False`).
+     from `search/index.json` (`search_all_wells = False`). Map-tile inclusion is controlled
+     independently via `web_wells`: moderate well catalogs (e.g. `mexico` ~33k, `argentina`
+     ~85k, which adds ~7.3 MiB and <1 s to `ogprod.pmtiles` at z8–z12) may set
+     `web_wells = True` to display well footprints on the map while keeping
+     `search_all_wells = False`; massive catalogs (hundreds of thousands to 1M+ wells, such as
+     US onshore states or Western Canada) should set `web_wells = False`.
    - **Local Python opt-in remains allowed:** connectors for high-well-count sources may still
      support optional local well-level parsing (`origin="publisher"` / `--files` or an explicit
      opt-in flag, following `mexico.py`) without pushing millions of well rows to the public

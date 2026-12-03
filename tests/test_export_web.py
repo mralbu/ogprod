@@ -597,10 +597,18 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
     _seed_multi_source_store(data_dir)
 
     # Add a dry Brazil wellbore (no production), field-level wellbores with web_wells=True
-    # (Norway, Colombia, Mexico), and an Argentina wellbore (web_wells=False).
+    # (Norway, Colombia, Mexico, Argentina), and a Guyana wellbore (web_wells=False).
     wells = gpd.GeoDataFrame(
         {
-            "source": ["brazil", "brazil", "norway", "colombia", "mexico", "argentina"],
+            "source": [
+                "brazil",
+                "brazil",
+                "norway",
+                "colombia",
+                "mexico",
+                "argentina",
+                "guyana",
+            ],
             "well_id": [
                 "7-BUZ-1-RJS",
                 "1-DRY-EXPL-RJS",
@@ -608,6 +616,7 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
                 "RUBI0087H",
                 "MX-WELL-1",
                 "AR-WELL-1",
+                "GY-WELL-1",
             ],
             "well_name": [
                 "7-BUZ-1-RJS",
@@ -616,8 +625,17 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
                 "RUBIALES-87H",
                 "CANTARELL-1",
                 "LC-1001",
+                "LIZA-1",
             ],
-            "field_id": ["BUZIOS", "BUZIOS", "26376286", "RUBIALES", "MALOOB", "LOMA_CAMPANA"],
+            "field_id": [
+                "BUZIOS",
+                "BUZIOS",
+                "26376286",
+                "RUBIALES",
+                "MALOOB",
+                "LOMA_CAMPANA",
+                "LIZA",
+            ],
             "field_name": [
                 "BÚZIOS",
                 "BÚZIOS",
@@ -625,6 +643,7 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
                 "RUBIALES",
                 "Maloob",
                 "Loma Campana",
+                "Liza",
             ],
             "basin": [
                 "Santos",
@@ -633,8 +652,17 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
                 "Llanos Orientales",
                 "CUENCAS DEL SURESTE",
                 "Neuquina",
+                "Guyana-Suriname",
             ],
-            "environment": ["offshore", "offshore", "offshore", "onshore", "onshore", "onshore"],
+            "environment": [
+                "offshore",
+                "offshore",
+                "offshore",
+                "onshore",
+                "onshore",
+                "onshore",
+                "offshore",
+            ],
             "status": [
                 "Produzindo",
                 "Abandonado",
@@ -642,6 +670,7 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
                 "Productor Activo",
                 "ACTIVO",
                 "Productor",
+                "ACTIVE",
             ],
         },
         geometry=[
@@ -651,6 +680,7 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
             shapely.Point(-71.48, 3.87),
             shapely.Point(-92.20, 19.60),
             shapely.Point(-68.65, -38.30),
+            shapely.Point(-56.90, 8.00),
         ],
         crs="EPSG:4326",
     )
@@ -671,15 +701,16 @@ def test_search_index_excludes_non_producing_wells_and_tiles_respect_web_wells(
 
     tile_feats = export_web._well_tile_features(wells, {})
     tile_sources = {f["properties"]["source"] for f in tile_feats}
-    assert tile_sources == {"brazil", "norway", "colombia", "mexico"}
-    assert "argentina" not in tile_sources
+    assert tile_sources == {"brazil", "norway", "colombia", "mexico", "argentina"}
+    assert "guyana" not in tile_sources
 
     # Verify every registered connector carries its own licence and well-policy metadata.
     for name in sources.available():
         conn = sources.get(name)
         assert conn.licence.strip()
         assert conn.licence_url.startswith("https://")
-    assert sources.get("argentina").web_wells is False
+    assert sources.get("argentina").web_wells is True
+    assert sources.get("guyana").web_wells is False
     assert sources.get("mexico").web_wells is True
     assert sources.get("brazil").web_wells is True
     assert sources.get("colombia").web_wells is True

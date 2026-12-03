@@ -168,9 +168,9 @@ ANP's [**Fase de Desenvolvimento e Produção**](https://www.gov.br/anp/pt-br/ce
   - Oil (`prod_pet`), produced water (`prod_agua`), and water injection (`iny_agua`, `m³` → `bbl/d`); gas (`prod_gas`), gas injection (`iny_gas`), and CO₂ injection (`iny_co2`, `10³ m³` → `e3m3/d`), covering both conventional basins and Vaca Muerta unconventional wells.
   - Per [ADR 0011](adr/0011-multi-country-scaling-and-overview.md), default ingestion aggregates ~85k wells to **field (*yacimiento*) grain** (`entity_type = "field"`, `field_id = normalize_key(areayacimiento)` with concession fallback) so the mirror and Web Explorer stay compact, while local well-level parsing remains available in Python via `parse_production(..., granularity="well")` or `parse_well_production(...)`.
   - Basin (`cuenca`) and province (`provincia`) names are normalized and kept distinct ([ADR 0010](adr/0010-basin-and-region-enrichment.md)); `Estado Nacional` / marine basins classify as `"offshore"`.
-- **Geo (`EPSG:4326`, `web_wells = False` per ADR 0011):**
+- **Geo (`EPSG:4326`, `web_wells = True`, `search_all_wells = False` per ADR 0011):**
   - `geo/fields`: `produccion-hidrocarburos-yacimientos` (SHP / GeoJSON CSV) dissolved by normalized `field_id`.
-  - `geo/wells`: `Capítulo IV - Pozos` (GeoJSON/WKB CSV or SHP, fallback to `Listado de pozos cargados por empresas operadoras`) stored in Layer 1 for local DuckDB/Python use and excluded from Layer-2 web tiles/search.
+  - `geo/wells`: `Capítulo IV - Pozos` (GeoJSON/WKB CSV or SHP, fallback to `Listado de pozos cargados por empresas operadoras`) exported to `ogprod.pmtiles` map tiles (`web_wells = True`) and excluded from `search/index.json` (`search_all_wells = False`).
   - `geo/facilities`: not published in Capítulo IV.
 
 ### 3.6 Priority 6 — Netherlands (NLOG / TNO)

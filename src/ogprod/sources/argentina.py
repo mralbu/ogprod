@@ -6,9 +6,10 @@ oil, water, and water injection in ``m³`` and gas, gas injection, and CO₂
 injection in ``10³ m³``.
 
 Per ADR 0011, Argentina (~85k wells, ~17.6M well-months) defaults to field-level
-(``yacimiento``) production in Layer 1 / the Hugging Face mirror and omits
-high-volume wells from Layer-2 web artifacts (``web_wells = False``), while
-preserving local Python opt-in for well-level parsing via
+(``yacimiento``) production in Layer 1 / the Hugging Face mirror and keeps wells
+out of ``search/index.json`` (``search_all_wells = False``) while displaying
+well locations in ``ogprod.pmtiles`` (``web_wells = True``). Local Python
+opt-in for well-level parsing remains available via
 ``parse_production(..., granularity="well")`` or ``parse_well_production(...)``.
 
 Geospatial layers:
@@ -766,7 +767,7 @@ class Argentina(base.Source):
     docs_url = _DOCS_URL
     licence = _LICENCE
     licence_url = _LICENCE_URL
-    web_wells = False
+    web_wells = True
 
     def discover_production(
         self,
