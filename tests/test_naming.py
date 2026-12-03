@@ -222,3 +222,10 @@ def test_prepare_geo_normalizes_display_names_across_all_kinds() -> None:
     assert pw.loc[0, "well_name"] == "C48/30-21"
     assert pw.loc[0, "field_name"] == "Marnock-Skua"
     assert pw.loc[0, "operator"] == "BP Exploration"
+
+
+@pytest.mark.parametrize("text", ["ß'", "STRAßE", "\u0131", "\u0130ZM\u0130R", "straße"])
+def test_case_mapping_skips_length_or_key_changing_characters(text: str) -> None:
+    once = naming.normalize_display_name(text)
+    assert naming.normalize_display_name(once) == once
+    assert schema.normalize_key(once) == schema.normalize_key(text)

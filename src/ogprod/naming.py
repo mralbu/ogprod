@@ -171,6 +171,26 @@ _APOS_PREFIX_RE = re.compile(r"^([DL])'(.+)$", re.IGNORECASE)
 _ALPHA_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]+")
 
 
+@lru_cache(maxsize=4096)
+def _map_char(ch: str, *, upper: bool) -> str:
+    # Skip mappings that change length (ß→SS, İ→i̇) or the join key (dotless i→I):
+    # they would break idempotence and ``normalize_key`` agreement.
+    from ogprod.schema import normalize_key
+
+    mapped = ch.upper() if upper else ch.lower()
+    if len(mapped) != 1 or normalize_key(mapped) != normalize_key(ch):
+        return ch
+    return mapped
+
+
+def _upper(text: str) -> str:
+    return "".join(_map_char(ch, upper=True) for ch in text)
+
+
+def _lower(text: str) -> str:
+    return "".join(_map_char(ch, upper=False) for ch in text)
+
+
 def _is_uniform_case(text: str) -> bool:
     return (text == text.upper() or text == text.lower()) and text.upper() != text.lower()
 
@@ -192,9 +212,9 @@ def _is_technical_code(text: str) -> bool:
 def _title_word(tok: str) -> str:
     if "." in tok and not tok.endswith("."):
         return ".".join(_title_word(part) if part else "" for part in tok.split("."))
-    titled = tok[0].upper() + tok[1:].lower()
+    titled = _upper(tok[0]) + _lower(tok[1:])
     if len(titled) >= 4 and titled.startswith("Mc") and titled[2].isalpha():
-        return "Mc" + titled[2].upper() + titled[3:]
+        return "Mc" + _upper(titled[2]) + titled[3:]
     return titled
 
 
@@ -241,14 +261,13 @@ def _format_subtoken(
         adjacent_to_digit_code=adjacent_to_digit_code,
         next_sep=next_sep,
     ):
-        return upper
+        return _upper(tok)
     if match := _APOS_PREFIX_RE.match(tok):
         prefix, rest = match.group(1), match.group(2)
-        p_out = prefix.upper() if is_first else prefix.lower()
+        p_out = _upper(prefix) if is_first else _lower(prefix)
         return f"{p_out}'{_title_word(rest)}"
-    low = tok.lower()
-    if not is_first and low in _LOWERCASE_PARTICLES:
-        return low
+    if not is_first and tok.lower() in _LOWERCASE_PARTICLES:
+        return _lower(tok)
     return _title_word(tok)
 
 
@@ -289,7 +308,7 @@ def _normalize_cached(text: str, is_operator: bool) -> str | None:
     if not _is_uniform_case(cleaned):
         return cleaned
     if not is_operator and _is_technical_code(cleaned):
-        return cleaned.upper()
+        return _upper(cleaned)
     words = cleaned.split(" ")
     return " ".join(
         _format_word(word, is_first_word=(idx == 0), is_operator=is_operator)
