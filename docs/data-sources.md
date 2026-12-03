@@ -8,7 +8,7 @@ Research survey and technical evaluation of public oil & gas production, injecti
 
 Restored from v1 history (`395cf68:docs/data-sources.md`) and expanded with live portal verification, geospatial inventory, CRS/unit quirks, and licensing checks.
 
-Last reviewed: November 2026.
+Last reviewed: December 2026.
 
 ---
 
@@ -27,7 +27,7 @@ Last reviewed: November 2026.
 | **Built (v2)** | Colombia | `colombia` | ANH (`datos.gov.co`) + SGC BIP | Field | Monthly, 2014–present | O, G | F (RUTY WFS, reconciled) + basins, W (SGC BIP) | Socrata API (CC BY-SA 4.0) + ANH Geovisor WFS + SGC BIP ArcGIS REST; CI-friendly |
 | **Built (v2)** | Guyana | `guyana` | Ministry of Natural Resources (PMP) | Per-FPSO oil + block gas/water | Monthly (from daily), Dec 2019–present | O, G, W, WI, GI | F (7 Stabroek PPL Annex A ringfences), Fac (5 FPSOs w/ cap) | `petroleum.gov.gy` WP REST + live Google Sheets CSVs; CI-friendly |
 | **Built (v2)** | Denmark | `denmark` | Danish Energy Agency (ENS) | Field | Monthly, 2018–present (yearly 1972+ not ingested) | O (incl. C), G, W | F, Fac, W | Monthly HTML (2018–2023) / PDF (2024+) reports + SHP (ED50/UTM31N) + wells XLSX; CI-friendly |
-| **Tier 2** | Canada — Offshore NL | `canada-nl` | C-NLOER (ex-C-NLOPB) | Well & Field | Monthly, 1997–present | O, G, W | Licences, W (5 fields, 4 hubs) | HTML/tables + Data Hub SHP; small high-value offshore set |
+| **Blocked (licence)** | Canada — Offshore NL | `canada-nl` | C-NLOER (ex-C-NLOPB) | Well & Field | Monthly, 1997–present | O, G, W | F (`Active_PLs_View`), Fac (`Installations_view`), W (`*_Wells_View`) | Per-field-year PDFs + open ArcGIS REST; **no-go for mirror** (website copyright prohibits reproduction; no OGL/CC licence) |
 | **Built (v2)** | Italy | `italy` | MASE / UNMIG | Concession | Monthly, 2004–present | O (`kg`), C (`kg`), NGL (`kg`), G | Conc (+ storage), Fac, W | Single CSV (CC BY 4.0) + static KML/CSV; CI-friendly |
 | **Tier 2** | Canada — AB / SK / BC | `canada-ab`, `canada-sk`, `canada-bc` | Petrinex / AER / BCER | Well & Facility | Monthly (5-yr rolling on APD; 1962+ AER) | O, C, NGL, G, W, Inj | Fac, W (daily infra CSV) | Bulk CSV/XML; huge scale + rolling amendments; check AER licence |
 | **Tier 3** | USA — Other States | `us-tx`, `us-nd`, `us-ca`, `us-co`, `us-nm`, … | RRC, DMR, CalGEM, ECMC, OCD, … | Well or Lease | Monthly | O, G, W (+ Inj in CA/AK/NM) | Varies (often per-county) | High effort: lease grain (TX), PDF-only history (ND), fragmented portals |
@@ -239,19 +239,26 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 
 ---
 
-### 8. Canada — Offshore Newfoundland & Labrador (C-NLOER, ex-C-NLOPB)
+### 8. Canada — Offshore Newfoundland & Labrador (C-NLOER, ex-C-NLOPB) *(Blocked on licence)*
 
 - **Suggested slug:** `canada-nl` (`CA`)
-- **Why useful:** A compact, high-profile North Atlantic offshore dataset covering 5 producing fields and 4 major offshore hubs (**Hibernia GBS**, **Hebron GBS**, **Terra Nova FPSO**, **White Rose / North Amethyst FPSO**) — far lighter and simpler than full onshore Petrinex.
-- **Production:**
-  - Monthly **well-level** (`Production Summary by Well`) and **field-level** (`Monthly Production Summary`) tables covering **1997–2026** (Hibernia 1997+, Terra Nova 2002+, White Rose 2005+, North Amethyst 2010+, Hebron 2017+).
-  - Units already align cleanly with v2: Oil (`m³`), Gas (`10³ m³`), Water (`m³`), with explicit operator amendment dates.
-  - **Quirk:** Published on `cnloer.ca/information/statistics/` as embedded HTML tables / PDFs rather than a single bulk CSV — requires scraping/parsing per-field-year pages or verifying downloadable CSV/XLSX links on the page.
-- **Geospatial layers:**
-  - C-NLOER's map-based Data and Information Hub publishes **Well Shapefiles** and **Active Licence Shapefiles** (and `Schedule of Wells`). The 4 offshore production hubs (2 GBS + 2 FPSO) are static and well-documented.
+- **Status:** **Not viable for public mirror redistribution without written permission.** Technically clean and compact (5 producing fields, 4 offshore hubs, ~550–600 wells), but blocked on Axis 5 (*Licensing & mirror redistribution*).
+- **Licence blocker (verified live Dec 2026):**
+  - `cnloer.ca/disclaimer/` (*General Copyright*) explicitly states: *"Unauthorized use or reproduction of these materials, either in whole or in part, is strictly prohibited. To seek permission to reproduce any Board materials for commercial purposes, please contact the Information and Privacy Coordinator at 709-778-1467."* No Open Government Licence (OGL-Canada / OGL-NL) or CC BY grant is posted.
+  - Neither `open.canada.ca` nor `opendata.gov.nl.ca` republishes C-NLOER's monthly well/field production tables under an Open Government Licence.
+  - Datasets on C-NLOER's ArcGIS Hub (`home-cnlopb.hub.arcgis.com`) carry only an *"as is" / illustrative and reference purposes only* disclaimer without redistribution rights.
+  - Revisit only if C-NLOER grants written redistribution permission (via `information@cnloer.ca` / Information & Privacy Coordinator) or adopts an Open Government Licence.
+- **Technical findings (preserved for reference if licensing changes):**
+  - **Production (`cnloer.ca/information/statistics/`):** Monthly **well-level** (`*_oil_YYYY.pdf`, 104 files across 1997–2026; despite `_oil_` in the filenames, each file contains Oil `m³`, Gas `10³ m³`, and Water `m³` plus `Yearly Total:` rows; reconciles with field summaries within ~0.003%) and **field-level** (`YYYY{h|he|n|t|w}pro.pdf` + 5 embedded HTML modals for Hibernia 1997–2001) across **Hibernia** (1997+), **Terra Nova** (2002+), **White Rose** (2005+), **North Amethyst** (2010+), and **Hebron** (2017+). No monthly injection tables are published.
+  - **Parsing quirks:** Most well PDFs parse cleanly with `pypdf` (`extraction_mode="layout"`), but some older PDFs (e.g., `na_2010.pdf`) are scanned/OCR'd images with merged/reordered columns. URLs also mix legacy `cnlopb.ca/wp-content/uploads/{field}stats/` (≤2025) and `cnloer.ca/wp-content/uploads/` (2026), requiring dynamic link scraping.
+  - **Geospatial layers (open ArcGIS Online FeatureServer `services5.arcgis.com/JZPISF0sj1UatnZ8/arcgis/rest/services/`, supports `outSR=4326`):**
+    - `geo/fields`: `Active_PLs_View` (14 Production Licences, Polygon; dissolve by `ComDisArea` normalizing `Hebron Asset` → `Hebron`; includes Dec 2025 West White Rose `PL 1013`/`PL 1014`).
+    - `geo/facilities`: `Installations_view` (4 Points: `Hibernia Platform`, `Hebron Platform`, `Terra Nova FPSO`, `SeaRose FPSO`, with `Operator`, `FirstOil`, `Basin`, `CurrStatus`, `Licence1..5`).
+    - `geo/wells`: `Development_Wells_View` (317) + `Dual_Classified_Wells_View` (3) + `Delineation_Wells_View` + `Exploration_Wells_View` (183). Live join of 2025 PDF well codes to ArcGIS `Wellname` matched 91 / 93 (97.8%) with a simple regex.
 - **Links:**
   - [C-NLOER Statistical Information](https://www.cnloer.ca/information/statistics/)
-  - [C-NLOER Maps & Data Hub](https://www.cnloer.ca/information/maps/)
+  - [C-NLOER Disclaimer & Copyright](https://www.cnloer.ca/disclaimer/)
+  - [C-NLOER Data and Information Hub (ArcGIS)](https://home-cnlopb.hub.arcgis.com/)
 
 ---
 
@@ -370,5 +377,5 @@ The cross-cutting architectural conventions established across the 12 built conn
 
 ### Remaining Tier 2 Expansion Candidates
 
-- **North Atlantic Offshore (`canada-nl`):** Compact 5-field / 4-hub dataset from C-NLOER covering Hibernia, Hebron, Terra Nova, and White Rose.
+- **North Atlantic Offshore (`canada-nl`):** Technically compact and clean (5 fields, 4 hubs, open ArcGIS REST), but **blocked on licensing** for public mirror redistribution unless C-NLOER grants written permission or adopts an Open Government Licence.
 - **Western Canada (`canada-ab`, `canada-sk`, `canada-bc`):** High-volume Petrinex / AER / BCER onshore datasets requiring AER reproduction-licence verification and careful ADR 0011 partitioning.
