@@ -41,6 +41,9 @@ and multilingual particles (`de`, `da`, `do`, `del`, `di`, `d'`, `y`, `e`, `of`,
    - Lowercase non-initial multilingual particles (`de`, `da`, `do`, `del`, `di`, `y`, `e`,
      `of`, `on`, `in`, `and`, etc.) and handle apostrophe prefixes (`Val d'Agri`) and `Mc-`
      surnames (`Kerr-McGee`).
+   - Leave a character's case unchanged when its upper/lowercase mapping would change the
+     string length (`ß` → `SS`, `İ` → `i̇`) or its `schema.normalize_key()` value (dotless `ı` →
+     `I`), so idempotence and join-key invariance hold for all Unicode input.
 
 3. **Prefer canonical `geo` display names in Layer-2 rollups:**
    - `export_web._FIELD_MONTHLY_SQL` and `_FACILITY_MONTHLY_SQL` prefer `fields.field_name`
