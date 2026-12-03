@@ -515,7 +515,7 @@ def test_export_web_fields_summary_and_tiles_fallback_to_production_region(tmp_p
     assert by_fid["CLAIR"]["basin"] is None
     assert by_fid["ARGYLL"]["region"] == "Central North Sea"
     assert by_fid["ARGYLL"]["environment"] == "offshore"
-    assert by_fid["ARGYLL"]["operator"] == "HAMILTON BROTHERS"
+    assert by_fid["ARGYLL"]["operator"] == "Hamilton Brothers"
 
     search = json.loads((out_dir / "search" / "index.json").read_text("utf-8"))
     by_search = {e["id"]: e for e in search if e["t"] == "field"}
@@ -978,3 +978,54 @@ def test_export_web_nulls_stale_latest_rates_for_retired_entities(tmp_path: Path
     assert facs[0]["latest_oil_bpd"] == 50_000.0
     assert facs[1]["latest_oil_bpd"] is None
     assert facs[1]["oil_utilization"] is None
+
+
+def test_export_web_monthly_rollups_prefer_geo_display_names(tmp_path: Path) -> None:
+    prod = base.build_production_table(
+        source="us-gom",
+        entity_type=schema.EntityType.WELL,
+        entity_id=pd.Series(["608054000100"]),
+        entity_name=pd.Series(["608054000100"]),
+        period=pd.Series([date(2025, 1, 1)]),
+        field_id=pd.Series(["AC065"]),
+        field_name=pd.Series(["AC065"]),
+        facility_id=pd.Series(["1589-1"]),
+        facility_name=pd.Series(["RAW FAC"]),
+        environment=pd.Series(["offshore"]),
+        rates={"oil_prod": pd.Series([12_000.0])},
+    )
+    write_production(prod, root=tmp_path)
+    write_geo(
+        gpd.GeoDataFrame(
+            {
+                "source": ["us-gom"],
+                "field_id": ["AC065"],
+                "field_name": ["Diana South (AC065)"],
+            },
+            geometry=[shapely.box(-95.0, 27.0, -94.9, 27.1)],
+            crs="EPSG:4326",
+        ),
+        schema.GeoKind.FIELDS,
+        root=tmp_path,
+    )
+    write_geo(
+        gpd.GeoDataFrame(
+            {
+                "source": ["us-gom"],
+                "facility_id": ["1589-1"],
+                "facility_name": ["Diana Spar"],
+            },
+            geometry=[shapely.Point(-94.95, 27.05)],
+            crs="EPSG:4326",
+        ),
+        schema.GeoKind.FACILITIES,
+        root=tmp_path,
+    )
+
+    out_dir = tmp_path / "web"
+    export_web.export_web(data_dir=tmp_path, out_dir=out_dir, skip_tiles=True)
+
+    field_monthly = pq.read_table(out_dir / "rollups" / "field_monthly.parquet").to_pandas()
+    assert field_monthly.loc[0, "field_name"] == "Diana South (AC065)"
+    fac_monthly = pq.read_table(out_dir / "rollups" / "facility_monthly.parquet").to_pandas()
+    assert fac_monthly.loc[0, "facility_name"] == "Diana Spar"

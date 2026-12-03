@@ -104,7 +104,7 @@ def test_parse_production_bundle_aggregates_and_converts() -> None:
     rub_jan = df.loc[("RUBIALES", date(2024, 1, 1))]
     assert rub_jan["oil_prod"] == pytest.approx(3_077_162.0 / 31.0, rel=1e-5)
     assert rub_jan["region"] == "Meta"
-    assert rub_jan["operator"] == "ECOPETROL S.A."
+    assert rub_jan["operator"] == "Ecopetrol S.A."
     assert rub_jan["gas_prod"] != rub_jan["gas_prod"]  # NaN / null
 
     rub_feb = df.loc[("RUBIALES", date(2024, 2, 1))]
@@ -121,7 +121,7 @@ def test_parse_production_bundle_aggregates_and_converts() -> None:
 
     # Accented field name normalized into field_id while preserving display field_name.
     balcon = df.loc[("BALCON", date(2024, 1, 1))]
-    assert balcon["field_name"] == "BALCÓN"
+    assert balcon["field_name"] == "Balcón"
     assert balcon["region"] == "Huila"
 
     # Gas-only offshore field & DEPARTAMENTO NN -> None.
@@ -530,7 +530,7 @@ def test_fetch_and_parse_wells_geo(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert rub["basin"] == "Llanos Orientales"
     assert rub["region"] == "Meta"
     assert rub["environment"] == "onshore"
-    assert rub["operator"] == "ECOPETROL S.A."
+    assert rub["operator"] == "Ecopetrol S.A."
     assert rub["status"] == "Productor Activo"
     assert pd.isna(rub["spud_date"])
     assert rub["completion_date"] == "2008-03-25"
@@ -539,7 +539,7 @@ def test_fetch_and_parse_wells_geo(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert chu["basin"] == "Guajira Offshore"
     assert chu["region"] == "Guajira"
     assert chu["environment"] == "offshore"
-    assert chu["operator"] == "CHEVRON"
+    assert chu["operator"] == "Chevron"
     assert pd.isna(chu["status"])
     assert chu["spud_date"] == "2008-03-15"
 

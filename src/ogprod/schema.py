@@ -18,6 +18,7 @@ import geopandas as gpd
 import pandas as pd
 import pyarrow as pa
 
+from ogprod import naming
 from ogprod.units import GAS_RATE_UNIT, LIQUID_RATE_UNIT
 
 
@@ -337,6 +338,7 @@ def validate_production(table: pa.Table) -> pa.Table:
     _check_production_types_and_nulls(ordered)
     if ordered.num_rows > 0:
         _check_production_values(ordered)
+        ordered = naming.normalize_production_names(ordered)
     return ordered.cast(PRODUCTION_SCHEMA)
 
 

@@ -60,7 +60,7 @@ def test_parse_capitulo_iv_default_field_rollup_and_injection() -> None:
     # March 2024 has 31 days; Loma Campana aggregates 2 Vaca Muerta wells under code LCA.
     lca = df.loc["LCA"]
     assert lca["field_id"] == "LCA"
-    assert lca["field_name"] == "LOMA CAMPANA"
+    assert lca["field_name"] == "Loma Campana"
     assert lca["basin"] == "Neuquina"
     assert lca["region"] == "Neuquén"
     assert lca["environment"] == "onshore"
@@ -77,7 +77,7 @@ def test_parse_capitulo_iv_default_field_rollup_and_injection() -> None:
     assert pd.isna(lca["co2_inj"])
 
     cgo = df.loc["CGO"]
-    assert cgo["field_name"] == "CERRO DRAGON"
+    assert cgo["field_name"] == "Cerro Dragon"
     assert cgo["basin"] == "Golfo San Jorge"
     assert cgo["region"] == "Chubut"
     assert math.isclose(float(cgo["water_inj"]), 2000.0 * units.BBL_PER_M3 / 31.0, rel_tol=1e-4)
@@ -85,7 +85,7 @@ def test_parse_capitulo_iv_default_field_rollup_and_injection() -> None:
     assert math.isclose(float(cgo["co2_inj"]), 1.2 / 31.0, rel_tol=1e-4)
 
     vpl = df.loc["VPL"]
-    assert vpl["field_name"] == "VEGA PLEYADE"
+    assert vpl["field_name"] == "Vega Pleyade"
     assert vpl["basin"] == "Austral"
     assert vpl["region"] == "Estado Nacional"
     assert vpl["environment"] == "offshore"
@@ -100,7 +100,7 @@ def test_parse_capitulo_iv_local_well_opt_in_and_duplicates(tmp_path: Path) -> N
     assert set(df["entity_type"]) == {"well"}
     assert df.loc["130589", "entity_name"] == "YPF.Nq.LACh-15(h)"
     assert df.loc["130589", "field_id"] == "LCA"
-    assert df.loc["130589", "field_name"] == "LOMA CAMPANA"
+    assert df.loc["130589", "field_name"] == "Loma Campana"
 
     # Helper function matches granularity="well" and survives blank idpozo + duplicates.
     csv_path = tmp_path / "cap_iv_dirty.csv"
@@ -247,7 +247,7 @@ def test_parse_geo_fields_csv_and_wells_legacy_listado(tmp_path: Path) -> None:
     fields = conn.parse_geo(schema.GeoKind.FIELDS, [fields_csv]).set_index("field_id")
     assert list(fields.index) == ["LCA"]
     assert fields.loc["LCA", "field_code"] == "LCA"
-    assert fields.loc["LCA", "field_name"] == "LOMA CAMPANA"
+    assert fields.loc["LCA", "field_name"] == "Loma Campana"
     assert fields.loc["LCA", "basin"] == "Neuquina"
     assert fields.loc["LCA", "region"] == "Neuquén"
     assert math.isclose(float(fields.loc["LCA", "area_km2"]), 395.0, rel_tol=1e-4)
@@ -470,8 +470,8 @@ def test_argentina_idareayacimiento_separates_homonym_fields_in_prod_and_geo(
     )
     prod = argentina.Argentina().parse_production(csv_path).to_pandas().set_index("field_id")
     assert set(prod.index) == {"ETR1", "ETR2"}
-    assert prod.loc["ETR1", "field_name"] == "EL TREBOL"
-    assert prod.loc["ETR2", "field_name"] == "EL TREBOL"
+    assert prod.loc["ETR1", "field_name"] == "El Trebol"
+    assert prod.loc["ETR2", "field_name"] == "El Trebol"
     assert prod.loc["ETR1", "basin"] == "Golfo San Jorge"
     assert prod.loc["ETR2", "basin"] == "Neuquina"
 

@@ -151,7 +151,7 @@ def test_parse_brazil_prefers_state_matching_row_on_small_rounding_diff() -> Non
     row = df.iloc[0]
     assert row["region"] == "Ceará"
     assert row["field_id"] == "FAZENDA BELEM CE"
-    assert row["field_name"] == "FAZENDA BELÉM CE"
+    assert row["field_name"] == "Fazenda Belém CE"
     assert math.isclose(float(row["oil_prod"]), 230.0 * units.BBL_PER_M3 / 31, rel_tol=1e-4)
     assert math.isclose(float(row["gas_prod"]), 1.143 / 31, rel_tol=1e-4)
 
@@ -370,7 +370,7 @@ def test_brazil_wfs_dates_env_backfill_status_and_dynamic_wells_url(tmp_path: Pa
     assert fields.loc["CANDEIAS", "discovery_date"] == "1941-05-12"
     assert fields.loc["CANDEIAS", "production_start_date"] == "1941-11-01"
     assert fields.loc["CANDEIAS", "environment"] == "onshore"
-    assert fields.loc["CANDEIAS", "operator"] == "PETROBRAS"
+    assert fields.loc["CANDEIAS", "operator"] == "Petrobras"
     assert fields.loc["CANDEIAS", "status"] == "Em Devolução"
     assert fields.loc["DENTAO", "status"] == "Em Devolução"
 
@@ -523,7 +523,7 @@ def test_eco_split_merge_conserves_volume_and_preserves_nulls(
     assert len(df) == 1
     row = df.iloc[0]
     assert row["field_id"] == "BUZIOS"
-    assert row["field_name"] == "BÚZIOS"
+    assert row["field_name"] == "Búzios"
 
     for col, a, b, scale in (
         ("oil_prod", oil_a, oil_b, units.BBL_PER_M3 / 31.0),
@@ -579,7 +579,7 @@ def test_parse_brazil_merges_eco_anc_renames_annexations_and_homonyms() -> None:
     assert ("7-ATP-6-RJS", "OESTE DE ATAPU") in by_key.index
 
     tupi = by_key.loc[("7-LL-1-RJS", "TUPI")]
-    assert tupi["field_name"] == "TUPI"
+    assert tupi["field_name"] == "Tupi"
     assert math.isclose(float(tupi["oil_prod"]), 220.0 * units.BBL_PER_M3 / 31.0, rel_tol=1e-4)
     assert ("7-LL-1-RJS", "SUL DE TUPI") in by_key.index
 
@@ -587,14 +587,14 @@ def test_parse_brazil_merges_eco_anc_renames_annexations_and_homonyms() -> None:
     assert math.isclose(float(mero["oil_prod"]), 310.0 * units.BBL_PER_M3 / 31.0, rel_tol=1e-4)
     assert ("7-ME-3D-ALS", "MERO SE") in by_key.index
 
-    assert by_key.loc[("7-BAZ-1-ESS", "JUBARTE"), "field_name"] == "JUBARTE"
-    assert by_key.loc[("7-SRR-1-RJS", "BERBIGAO"), "field_name"] == "BERBIGÃO"
+    assert by_key.loc[("7-BAZ-1-ESS", "JUBARTE"), "field_name"] == "Jubarte"
+    assert by_key.loc[("7-SRR-1-RJS", "BERBIGAO"), "field_name"] == "Berbigão"
     macau = by_key.loc[("7-MA-31D-RNS", "MACAU")]
     assert math.isclose(float(macau["oil_prod"]), 100.0 * units.BBL_PER_M3 / 31.0, rel_tol=1e-4)
 
     assert ("1-BV-1-BA", "BELA VISTA") in by_key.index
     assert ("1-DA-1-BA", "DIAS DAVILA") in by_key.index
-    assert by_key.loc[("7-FZB-1-BA", "FAZENDA BELEM BA"), "field_name"] == "FAZENDA BELÉM BA"
+    assert by_key.loc[("7-FZB-1-BA", "FAZENDA BELEM BA"), "field_name"] == "Fazenda Belém BA"
     assert ("7-BRJ-1-RN", "BREJINHO RN") in by_key.index
     assert ("7-BRJ-1-BA", "BREJINHO BA") in by_key.index
 
@@ -612,7 +612,7 @@ def test_parse_brazil_deduplicates_pre2005_norte_de_pescada_into_dentao() -> Non
     assert len(df) == 1
     row = df.iloc[0]
     assert row["field_id"] == "DENTAO"
-    assert row["field_name"] == "DENTÃO"
+    assert row["field_name"] == "Dentão"
     # Deduplicated (100 m³), NOT double-counted (200 m³).
     assert math.isclose(float(row["oil_prod"]), 100.0 * units.BBL_PER_M3 / 31.0, rel_tol=1e-4)
     assert math.isclose(float(row["gas_prod"]), 50.0 / 31.0, rel_tol=1e-4)
@@ -752,7 +752,7 @@ def test_brazil_geo_reconciles_eco_annexations_wells_and_facilities(tmp_path: Pa
     )
     assert set(fields.index) == {"BUZIOS", "JUBARTE"}
     assert fields.loc["BUZIOS", "field_code"] == "4598"
-    assert fields.loc["BUZIOS", "field_name"] == "BÚZIOS"
+    assert fields.loc["BUZIOS", "field_name"] == "Búzios"
     assert fields.loc["BUZIOS", "production_start_date"] == "2015-03-10"
     assert math.isclose(float(fields.loc["BUZIOS", "area_km2"]), 852.0, rel_tol=1e-4)
 
@@ -772,7 +772,7 @@ def test_brazil_geo_reconciles_eco_annexations_wells_and_facilities(tmp_path: Pa
     )
     wells = brazil.Brazil().parse_geo(schema.GeoKind.WELLS, [wells_csv]).set_index("well_id")
     assert wells.loc["7-BUZ-99-RJS", "field_id"] == "BUZIOS"
-    assert wells.loc["7-BUZ-99-RJS", "field_name"] == "BÚZIOS"
+    assert wells.loc["7-BUZ-99-RJS", "field_name"] == "Búzios"
     assert wells.loc["7-MRO-99-RJS", "field_id"] == "MERO"
     assert wells.loc["7-LL-99-RJS", "field_id"] == "TUPI"
 
@@ -784,8 +784,8 @@ def test_brazil_geo_reconciles_eco_annexations_wells_and_facilities(tmp_path: Pa
         encoding="utf-8-sig",
     )
     facs = brazil.Brazil().parse_geo(schema.GeoKind.FACILITIES, [lpo_csv]).set_index("facility_id")
-    assert facs.loc["PETROBRAS 78", "fields"] == "BÚZIOS / TAMBUATÁ"
-    assert facs.loc["PETROBRAS 66", "fields"] == "SUL DE TUPI / TUPI"
+    assert facs.loc["PETROBRAS 78", "fields"] == "Búzios / Tambuatá"
+    assert facs.loc["PETROBRAS 66", "fields"] == "Sul de Tupi / Tupi"
 
 
 @given(

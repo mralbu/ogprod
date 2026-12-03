@@ -228,7 +228,7 @@ def test_parse_uk_production_csv_units_and_schema() -> None:
     assert andrew["field_id"] == "ANDREW"
     assert andrew["region"] == "Central North Sea"
     assert andrew["environment"] == "offshore"
-    assert andrew["operator"] == "BP EXPLORATION"
+    assert andrew["operator"] == "BP Exploration"
     assert math.isclose(float(andrew["oil_prod"]), 311990 * units.BBL_PER_M3 / 31, rel_tol=1e-4)
     assert math.isclose(float(andrew["gas_prod"]), 68171 / 31, rel_tol=1e-4)
     assert math.isclose(float(andrew["water_prod"]), 137257 * units.BBL_PER_M3 / 31, rel_tol=1e-4)
@@ -377,9 +377,9 @@ def test_uk_end_to_end_mock_ingest(tmp_path: Path) -> None:
     assert set(fields.index) == {"CLAIR", "MARNOCK-SKUA", "WYTCH FARM", "HATFIELD"}
     assert fields.loc["CLAIR", "discovery_date"] == "1977-07-01"
     assert fields.loc["CLAIR", "production_start_date"] == "2005-02-01"
-    assert fields.loc["MARNOCK-SKUA", "field_name"] == "MARNOCK-SKUA"
+    assert fields.loc["MARNOCK-SKUA", "field_name"] == "Marnock-Skua"
     assert fields.loc["MARNOCK-SKUA", "discovery_date"] == "1984-01-01"
-    assert fields.loc["WYTCH FARM", "operator"] == "PERENCO UK LIMITED"
+    assert fields.loc["WYTCH FARM", "operator"] == "Perenco UK Limited"
     assert fields.loc["HATFIELD", "region"] == "Onshore"
 
     fac = db.facilities(source="uk").set_index("facility_id")
@@ -391,7 +391,7 @@ def test_uk_end_to_end_mock_ingest(tmp_path: Path) -> None:
     assert wells.loc["206/08- 1", "field_id"] == "CLAIR"
     assert wells.loc["206/08- 1", "spud_date"] == "1977-07-04"
     assert wells["field_id"].isna().loc["C48/30- 21"]
-    assert wells.loc["C48/30- 21", "operator"] == "BACTON CCS LIMITED"
+    assert wells.loc["C48/30- 21", "operator"] == "Bacton CCS Limited"
     assert wells.loc["C48/30- 21", "status"] == "Decommissioned"
     assert wells.loc["L100/01- 1", "spud_date"] == "1936-04-01"
     assert wells.loc["L100/01- 1", "region"] == "East Sussex"
@@ -541,7 +541,7 @@ def test_uk_parse_production_sums_colliding_aliased_entries_like_saturn() -> Non
     row = df.iloc[0]
     assert row["entity_id"] == "SATURN"
     assert row["field_id"] == "SATURN"
-    assert row["operator"] == "CONOCOPHILLIPS"
+    assert row["operator"] == "ConocoPhillips"
     assert math.isnan(float(row["oil_prod"]))
     assert math.isclose(
         float(row["condensate_prod"]), (310.0 + 620.0) * units.BBL_PER_M3 / 31.0, rel_tol=1e-4

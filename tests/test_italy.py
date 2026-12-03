@@ -43,7 +43,7 @@ def test_parse_production_fixture() -> None:
     gorg_jan = df[(df["field_id"] == "GORGOGLIONE") & (df["period"] == date(2025, 1, 1))].iloc[0]
     assert gorg_jan["environment"] == "onshore"
     assert gorg_jan["region"] == "Basilicata"
-    assert gorg_jan["operator"] == "TOTALENERGIES EP ITALIA"
+    assert gorg_jan["operator"] == "TotalEnergies EP Italia"
     assert gorg_jan["oil_prod"] == pytest.approx(
         (150_000_000 / 1000.0) * italy.CRUDE_BBL_PER_TONNE / 31, rel=1e-5
     )
@@ -169,7 +169,7 @@ def test_parse_fields_kml_filters_permits_dissolves_and_merges_storage(tmp_path:
     assert set(gdf["field_id"]) == {"GORGOGLIONE", "CELLINO STOCCAGGIO"}
     gorg = gdf.loc[gdf["field_id"] == "GORGOGLIONE"].iloc[0]
     assert gorg["field_code"] == "101"
-    assert gorg["operator"] == "TOTALENERGIES EP ITALIA"
+    assert gorg["operator"] == "TotalEnergies EP Italia"
     assert gorg["environment"] == "onshore"
     assert gorg["region"] == "Basilicata"
     assert gorg["discovery_date"] == "2001-06-15"

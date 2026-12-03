@@ -10,6 +10,7 @@ import geopandas as gpd
 import pandas as pd
 import shapely
 
+from ogprod import naming
 from ogprod.schema import GEO_CRS, GEO_SPECS, GeoKind, validate_geo
 
 
@@ -108,7 +109,8 @@ def prepare_geo(
     spec = GEO_SPECS[kind]
     cleaned = _repair_and_reproject(gdf, crs, kind=kind)
     projected = _cast_geo_columns(cleaned, kind)
-    validated = validate_geo(projected, kind)
+    normalized = naming.normalize_geo_names(projected, kind)
+    validated = validate_geo(normalized, kind)
     return _hilbert_sort(validated, spec.id_column)
 
 

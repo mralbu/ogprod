@@ -90,7 +90,10 @@ ORDER BY 1, 2, 3
 _FIELD_MONTHLY_SQL = """
 SELECT p.source,
        p.field_id,
-       max(p.field_name) AS field_name,
+       coalesce(
+           max(nullif(trim(CAST(f.field_name AS VARCHAR)), '')),
+           max(nullif(trim(CAST(p.field_name AS VARCHAR)), ''))
+       ) AS field_name,
        p.period,
        SUM(CAST(p.oil_prod AS DOUBLE)) AS oil_prod,
        SUM(CAST(p.condensate_prod AS DOUBLE)) AS condensate_prod,
@@ -101,6 +104,8 @@ SELECT p.source,
        SUM(CAST(p.gas_inj AS DOUBLE)) AS gas_inj,
        SUM(CAST(p.co2_inj AS DOUBLE)) AS co2_inj
 FROM production p
+LEFT JOIN fields f
+       ON p.source = f.source AND p.field_id = f.field_id
 WHERE p.field_id <> ''
 GROUP BY p.source, p.field_id, p.period
 ORDER BY p.source, p.field_id, p.period
@@ -109,7 +114,10 @@ ORDER BY p.source, p.field_id, p.period
 _FACILITY_MONTHLY_SQL = """
 SELECT p.source,
        p.facility_id,
-       max(p.facility_name) AS facility_name,
+       coalesce(
+           max(nullif(trim(CAST(f.facility_name AS VARCHAR)), '')),
+           max(nullif(trim(CAST(p.facility_name AS VARCHAR)), ''))
+       ) AS facility_name,
        p.period,
        SUM(CAST(p.oil_prod AS DOUBLE)) AS oil_prod,
        SUM(CAST(p.condensate_prod AS DOUBLE)) AS condensate_prod,

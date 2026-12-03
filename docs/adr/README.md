@@ -18,3 +18,4 @@ Context, Decision, Consequences.
 | [0011](0011-multi-country-scaling-and-overview.md) | Multi-country scaling: tiered well granularity and split-line All Sources overview |
 | [0012](0012-cookieless-analytics-goatcounter.md) | Cookieless GoatCounter analytics, opt-in at build time, virtual paths per selection |
 | [0013](0013-mass-to-barrel-conversion.md) | Mass-to-barrel conversion for mass-reported liquids (Italy UNMIG) and footer methodology note |
+| [0014](0014-display-name-normalization.md) | Normalize Layer-1 display names centrally while keeping join keys untouched |
