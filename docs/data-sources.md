@@ -26,7 +26,7 @@ Last reviewed: November 2026.
 | **Built (v2)** | USA — Alaska | `us-ak` | AOGCC (+ ADNR GIS) | Well (+ field NGL) | Monthly, 1919–present | O, NGL, G, W, WI, GI | F (ADNR Unit/PA), W | Open Azure Blob Storage (`aogcccdnstorage.blob.core.windows.net/dataminerzip/`) + ADNR ArcGIS REST; no VPN/DataDome, CI-friendly |
 | **Built (v2)** | Colombia | `colombia` | ANH (`datos.gov.co`) + SGC BIP | Field | Monthly, 2014–present | O, G | F (RUTY WFS, reconciled) + basins, W (SGC BIP) | Socrata API (CC BY-SA 4.0) + ANH Geovisor WFS + SGC BIP ArcGIS REST; CI-friendly |
 | **Built (v2)** | Guyana | `guyana` | Ministry of Natural Resources (PMP) | Per-FPSO oil + block gas/water | Monthly (from daily), Dec 2019–present | O, G, W, WI, GI | F (7 Stabroek PPL Annex A ringfences), Fac (5 FPSOs w/ cap) | `petroleum.gov.gy` WP REST + live Google Sheets CSVs; CI-friendly |
-| **Tier 2** | Denmark | `denmark` | Danish Energy Agency (ENS) | Field | Monthly 2018+ (yearly 1972+) | O, G, W, WI, GI | F, Fac, W | Excel spreadsheets + SHP/WFS (ED50/UTM32N) |
+| **Built (v2)** | Denmark | `denmark` | Danish Energy Agency (ENS) | Field | Monthly, 2018–present (yearly 1972+ not ingested) | O (incl. C), G, W | F, Fac, W | Monthly HTML (2018–2023) / PDF (2024+) reports + SHP (ED50/UTM31N) + wells XLSX; CI-friendly |
 | **Tier 2** | Canada — Offshore NL | `canada-nl` | C-NLOER (ex-C-NLOPB) | Well & Field | Monthly, 1997–present | O, G, W | Licences, W (5 fields, 4 hubs) | HTML/tables + Data Hub SHP; small high-value offshore set |
 | **Built (v2)** | Italy | `italy` | MASE / UNMIG | Concession | Monthly, 2004–present | O (`kg`), C (`kg`), NGL (`kg`), G | Conc (+ storage), Fac, W | Single CSV (CC BY 4.0) + static KML/CSV; CI-friendly |
 | **Tier 2** | Canada — AB / SK / BC | `canada-ab`, `canada-sk`, `canada-bc` | Petrinex / AER / BCER | Well & Facility | Monthly (5-yr rolling on APD; 1962+ AER) | O, C, NGL, G, W, Inj | Fac, W (daily infra CSV) | Bulk CSV/XML; huge scale + rolling amendments; check AER licence |
@@ -219,22 +219,23 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 
 ## Tier 2 — Regional Completers & Medium-Effort Sources
 
-### 7. Denmark — Danish Energy Agency (ENS)
+### 7. Denmark — Danish Energy Agency (ENS) *(Built in v2)*
 
-- **Suggested slug:** `denmark` (`DK`)
-- **Why useful:** Small, clean offshore dataset (~15–20 fields, including Dan, Halfdan, Tyra) that completes the **4-country North Sea picture** (`norway`, `uk`, `netherlands`, `denmark`).
-- **Production & injection:**
-  - Monthly field-level spreadsheets (`SI Units` and `Oil Field Units`) from **January 2018–present** (verified through September 2026; flagged as preliminary estimates).
-  - Single historical **yearly** workbook (`1972–2025`, updated September 2026) containing production, **injection**, flare, fuel, and export in SI units (`m³` oil, `Nm³` gas).
-  - *Limitation:* Pre-2018 monthly data is not linked on the current page (yearly only before 2018); parsing Excel workbooks requires `openpyxl`.
-- **Geospatial layers (verified live at `ens.dk`):**
-  - Direct Shapefiles in **ED50 / UTM 32N (`EPSG:23032`)**: `field delineations`, `Offshore Installations`, `exploration and appraisal wells`, `licences`, `block subdivision`.
-  - Live **WFS services** for `Offshore installations`.
-  - Additional well/subsurface WFS via GEUS (`eng.geus.dk`).
-- **Scale & CI:** Tiny (< 5 MB total); CI-friendly once Excel layout stability is confirmed.
+- **Slug:** `denmark` (`DK`) — **implemented in `src/ogprod/sources/denmark.py`** (see [data-architecture.md](data-architecture.md#312-priority-12--denmark-danish-energy-agency--ens)).
+- **Why useful:** Small, clean offshore dataset (~20 producing fields, including Dan, Halfdan, Tyra) that completes the **4-country North Sea picture** (`norway`, `uk`, `netherlands`, `denmark`).
+- **Production:**
+  - One national report per month (`SI Units` column of the production page) from **January 2018–present**: field-level oil (incl. condensate, `M m³`), gas (`MM Nm³` at 0 °C), and water (`M m³`), rounded to 0.1.
+  - **Format quirks:** 2018–2023 reports are HTML tables (comma-decimal before late 2018, NUL thousands separators in some 2023 files, no title row in Aug–Oct 2022); 2024+ reports are PDFs (parsed with `pypdf`). Every section is checked against its `Total` row.
+  - Monthly sums agree with the yearly workbook within ~0.1% (2018–2025; ~1–2% in 2023, which ENS flags as awaiting reallocation).
+  - *Not ingested:* the **yearly** workbook (`1972–2025`: production, injection, flare, fuel, export) — annual totals cannot be expressed as monthly rates — and field-level injection, which the monthly reports do not break down.
+- **Geospatial layers (`ens.dk`, links resolved by label at fetch time because media IDs change on each update):**
+  - Field delineations and offshore installations: zipped Shapefiles in **ED50 / UTM 31N (`EPSG:23031`)**.
+  - Wells: *All oil and gas wells* workbook (835 wells, ED50 geographic DMS coordinates); the older exploration/appraisal-well Shapefile (2019) is superseded by it.
+- **Licence:** `ens.dk` posts no explicit licence for these files; they are redistributed as public data with attribution to the Danish Energy Agency.
 - **Links:**
   - [ENS Monthly and Yearly Production](https://ens.dk/en/energy-sources/monthly-and-yearly-production)
   - [ENS Shape Files & WFS for Oil and Gas Maps](https://ens.dk/en/energy-sources/oil-and-gas-related-data/shape-files-oil-and-gas-maps)
+  - [ENS Drilling Activities (All oil and gas wells)](https://ens.dk/en/energy-sources/oil-and-gas-related-data/drilling-activities)
 
 ---
 
@@ -357,18 +358,17 @@ Useful for `ogprod audit` national total cross-checks rather than well/field ing
 
 ## Settled Conventions & Remaining Expansion Candidates
 
-The cross-cutting architectural conventions established across the 11 built connectors are documented in `docs/adr/`:
+The cross-cutting architectural conventions established across the 12 built connectors are documented in `docs/adr/`:
 
 1. **Sub-national slugs & country rollups ([ADR 0011](adr/0011-multi-country-scaling-and-overview.md)):** Multiple `source` slugs sharing a `country_code` (`us-gom`, `us-ak`) are rolled up per `source` in `country_monthly` and formatted with sub-national qualifiers (`US (GoM)`, `US (AK)`) in the Web Explorer dropdown switcher.
 2. **Partial-geo sources:** Sources without all three spatial layers omit unrepresented layers or keep `geometry = NULL` metadata rows (`validate_geo` permits `geometry = NULL`), e.g. `us-ak` ships `geo/fields` (ADNR Units/PAs) and `geo/wells` (AOGCC) while omitting `geo/facilities`, `argentina` ships `geo/fields` + `geo/wells`, and `guyana` ships `geo/fields` + `geo/facilities`.
 3. **Centralized CRS reprojection & repair (`geo.py`):** Non-WGS84 sources (**NAD 27** `EPSG:4267` for `us-gom`, **NAD 83** `EPSG:4269` / `EPSG:4267` for `us-ak`, **ED50 / UTM 31N** `EPSG:23031` for `netherlands`) pass `crs=...` to `geo.prepare_geo()`, which repairs invalid geometries (`make_valid()`), strips non-polygonal artifacts, and reprojects to `EPSG:4326`.
 4. **Mass-to-volume and reference-condition policies:**
-   - **Gas reference conditions:** `netherlands` preserves `Nm³` (0 °C) and discloses the ~5.5% reference difference vs 15 °C `Sm³` via `Source.methodology_note`.
+   - **Gas reference conditions:** `netherlands` and `denmark` convert `Nm³` (0 °C) to 15 °C `Sm³` (`* 288.15 / 273.15`) and disclose it via `Source.methodology_note`.
    - **Mass-reported crude:** `italy` converts `kg` using standard Energy Institute / BP & IEA factors ([ADR 0013](adr/0013-mass-to-barrel-conversion.md)) disclosed via `Source.methodology_note`.
 5. **Duplicate production keys & scaling:** Per-source key merge rules live in [ADR 0004](adr/0004-duplicate-production-keys.md), and tiered well granularity (`web_wells`, `search_all_wells`) plus split-line `"All Sources"` comparison follow [ADR 0011](adr/0011-multi-country-scaling-and-overview.md).
 
 ### Remaining Tier 2 Expansion Candidates
 
-- **Complete the North Sea (`denmark`):** Adds ENS offshore field production (monthly 2018+, yearly 1972+) and full `ED50 / UTM 32N` field/facility/well layers alongside `norway`, `uk`, and `netherlands`.
 - **North Atlantic Offshore (`canada-nl`):** Compact 5-field / 4-hub dataset from C-NLOER covering Hibernia, Hebron, Terra Nova, and White Rose.
 - **Western Canada (`canada-ab`, `canada-sk`, `canada-bc`):** High-volume Petrinex / AER / BCER onshore datasets requiring AER reproduction-licence verification and careful ADR 0011 partitioning.

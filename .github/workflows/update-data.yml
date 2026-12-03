@@ -2,16 +2,16 @@ name: Update Mirror Data
 
 on:
   schedule:
-    # Twice-monthly (1st and 15th, 06:00 UTC) rolling refresh for CI-reachable regulators (Norway, Mexico, UK, Netherlands, Colombia, US GOM, US AK, Guyana, Italy).
+    # Twice-monthly (1st and 15th, 06:00 UTC) rolling refresh for CI-reachable regulators (Norway, Mexico, UK, Netherlands, Colombia, US GOM, US AK, Guyana, Italy, Denmark).
     # Brazil (www.gov.br) and Argentina (datos.energia.gob.ar) time out from cloud/non-AR IPs
     # and are updated locally via scripts/publish_mirror.py (or manually via workflow_dispatch).
     - cron: "0 6 1,15 * *"
   workflow_dispatch:
     inputs:
       sources:
-        description: "Comma-separated sources or 'all' (default: norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy)"
+        description: "Comma-separated sources or 'all' (default: norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy,denmark)"
         required: false
-        default: "norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy"
+        default: "norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy,denmark"
         type: string
       full_history:
         description: "Fetch full history instead of recent years for multi-file sources"
@@ -78,7 +78,7 @@ jobs:
       - name: Ingest regulator data (without HF_TOKEN)
         id: ingest
         env:
-          INPUT_SOURCES: ${{ inputs.sources || 'norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy' }}
+          INPUT_SOURCES: ${{ inputs.sources || 'norway,mexico,uk,netherlands,colombia,us-gom,us-ak,guyana,italy,denmark' }}
           INPUT_FULL_HISTORY: ${{ inputs.full_history }}
           INPUT_PRUNE_LEGACY: ${{ inputs.prune_legacy }}
         run: |

@@ -37,6 +37,7 @@ Geospatial tables are stored as Hilbert-sorted **GeoParquet 1.1** (`EPSG:4326`, 
 | `guyana` | Guyana (`GY`) | Ministry of Natural Resources PMP (2019–present) | Per-FPSO oil + Stabroek block gas/water & injection | Fields (7 Stabroek PPL Annex A ringfences), FPSOs (5 active hubs with capacities) |
 | `italy` | Italy (`IT`) | MASE / UNMIG (2004–present) | Concession (oil, cond, LPG, gas; liquids converted from `kg` per ADR 0013) | Concessions (hydrocarbon + storage), platforms & onshore plants, productive wells |
 | `us-ak` | US (AK) (`US`) | AOGCC / ADNR (1919–present) | Well (oil, gross gas, water + water/gas inj) + field NGL | Fields (ADNR Unit & Participating Area polygons), wells (AOGCC Data Miner) |
+| `denmark` | Denmark (`DK`) | Danish Energy Agency / ENS (2018–present) | Field (oil incl. condensate, gas, water) | Fields, offshore installations, wells |
 
 ## Quickstart
 
@@ -55,6 +56,7 @@ uv run ogprod ingest us-gom --year 2025 --year 2026 --data-dir ./data
 uv run ogprod ingest guyana --data-dir ./data
 uv run ogprod ingest italy --data-dir ./data
 uv run ogprod ingest us-ak --data-dir ./data
+uv run ogprod ingest denmark --data-dir ./data
 uv run ogprod coverage --data-dir ./data
 uv run ogprod sql "SELECT source, field_name, round(sum(oil_prod), 0) AS oil_bpd FROM production WHERE period = '2025-01-01' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 10" --data-dir ./data
 ```
@@ -76,6 +78,7 @@ db.ingest("us-gom", year=[2025, 2026])
 db.ingest("guyana")
 db.ingest("italy")
 db.ingest("us-ak")
+db.ingest("denmark")
 
 df = db.production(source="brazil", start="2026-01")
 fields = db.fields()  # GeoParquet 1.1 polygons / points
@@ -93,7 +96,7 @@ npm --prefix site ci
 just dev
 ```
 
-See [docs/data-architecture.md](docs/data-architecture.md) for the full storage layout, all 11 built-in source connectors, and the static web export contract, and [docs/data-sources.md](docs/data-sources.md) for the researched global survey of candidate countries and regulators.
+See [docs/data-architecture.md](docs/data-architecture.md) for the full storage layout, all 12 built-in source connectors, and the static web export contract, and [docs/data-sources.md](docs/data-sources.md) for the researched global survey of candidate countries and regulators.
 
 ## Development
 
@@ -120,4 +123,5 @@ just complexity  # radon
   - **Guyana (`guyana`) — Ministry of Natural Resources (PMP):** Public government open data published via the [Petroleum Management Programme](https://petroleum.gov.gy/production-data) (`petroleum.gov.gy`), paired with Stabroek Petroleum Production Licence (PPL) Annex A coordinates.
   - **Italy (`italy`) — MASE / UNMIG:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Source: [UNMIG Produzione nazionale di idrocarburi](https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/produzione-nazionale-di-idrocarburi/) and UNMIG spatial registries (`unmig.mase.gov.it`), normalized to canonical units/schemas by `ogprod` (liquids converted from `kg` using standard Energy Institute / BP & IEA factors per ADR 0013).
   - **USA — Alaska (`us-ak`) — AOGCC / ADNR:** State of Alaska Public Records. Source: [Alaska Oil and Gas Conservation Commission (AOGCC) Data Miner](https://www.commerce.alaska.gov/web/aogcc/data.aspx) (`aogcccdnstorage.blob.core.windows.net/dataminerzip/`) and [Alaska DNR Division of Oil & Gas GIS](https://dog.dnr.alaska.gov/Information/MapsAndGis).
+  - **Denmark (`denmark`) — Danish Energy Agency (ENS):** Public data published by the Danish Energy Agency; `ens.dk` posts no explicit licence for these files, so they are redistributed with attribution to the Danish Energy Agency. Source: [Monthly and yearly production](https://ens.dk/en/energy-sources/monthly-and-yearly-production), [Shape files for maps](https://ens.dk/en/energy-sources/oil-and-gas-related-data/shape-files-oil-and-gas-maps), and [Drilling activities](https://ens.dk/en/energy-sources/oil-and-gas-related-data/drilling-activities) (`ens.dk`), normalized to calendar-day rates by `ogprod` (gas converted from 0 °C `Nm³` to 15 °C `Sm³`).
 

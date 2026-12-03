@@ -48,6 +48,7 @@ ogprod ingest us-gom --year 2025 --year 2026 --origin publisher --data-dir ./dat
 ogprod ingest us-ak --origin publisher --data-dir ./data
 ogprod ingest guyana --origin publisher --data-dir ./data
 ogprod ingest italy --origin publisher --data-dir ./data
+ogprod ingest denmark --year 2025 --year 2026 --origin publisher --data-dir ./data
 ogprod coverage --data-dir ./data
 ogprod audit --data-dir ./data
 ogprod export-web --data-dir ./data --out-dir ./site/public/data

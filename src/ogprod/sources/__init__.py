@@ -6,6 +6,7 @@ from __future__ import annotations
 from ogprod.sources import argentina as argentina
 from ogprod.sources import brazil as brazil
 from ogprod.sources import colombia as colombia
+from ogprod.sources import denmark as denmark
 from ogprod.sources import guyana as guyana
 from ogprod.sources import italy as italy
 from ogprod.sources import mexico as mexico
@@ -33,6 +34,7 @@ __all__ = [
     "available",
     "brazil",
     "colombia",
+    "denmark",
     "get",
     "guyana",
     "italy",

@@ -33,6 +33,7 @@ DEFAULT_CI_SOURCES: tuple[str, ...] = (
     "us-ak",
     "guyana",
     "italy",
+    "denmark",
 )
 
 

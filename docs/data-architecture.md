@@ -14,6 +14,7 @@ Priority order of built-in sources:
 9. **USA — Alaska (AOGCC / ADNR)** (1919–present well-level oil, gross gas, water + water/gas injection and field-level NGL; ADNR Unit/Participating Area polygons, AOGCC wells)
 10. **Guyana — Ministry of Natural Resources (PMP)** (2019–present per-FPSO oil + Stabroek block gas/water/injection; 7 Stabroek PPL Annex A field ringfences and 5 active FPSOs with capacities)
 11. **Italy — MASE / UNMIG** (2004–present concession-level oil, condensate, LPG, gas with mass-to-barrel conversion per ADR 0013; concession polygons, platforms & onshore plants, productive wells)
+12. **Denmark — Danish Energy Agency (ENS)** (2018–present field-level oil, gas, water from monthly HTML/PDF reports; field delineations, offshore installations, wells)
 
 For the broader global survey of candidate countries, regulators, spatial layers, and expansion trade-offs, see [data-sources.md](data-sources.md).
 
@@ -230,6 +231,16 @@ ANP's [**Fase de Desenvolvimento e Produção**](https://www.gov.br/anp/pt-br/ce
   - `geo/fields`: hydrocarbon concession polygons (`titoli-idrocarburi.kml`, filtered via `titoli-idrocarburi.csv` to exclude exploration permits) merged with gas storage concessions (`titoli-stoccaggio.kml`).
   - `geo/facilities`: offshore platforms (`piattaforme.csv`) and onshore gathering/treatment plants (`centrali-idrocarburi.csv`).
   - `geo/wells`: productive wells (`pozzi-idrocarburi.csv`, ~1.5k wells).
+
+### 3.12 Priority 12 — Denmark (Danish Energy Agency / ENS)
+
+- **Production (`ens.dk` *Monthly and yearly production*, January 2018–present):**
+  - One remote per monthly SI-unit report (`denmark_YYYY_MM.{htm,pdf}`, `year_min = year_max`), so ADR 0006 skips months older than last year on incremental refreshes.
+  - Field grain (`entity_type = "field"`, offshore, `region = "Danish North Sea"`): oil incl. condensate (`M m³` → `bbl/d`), gas (`MM Nm³` at 0 °C → 15 °C `Sm³` → `e3m3/d`), water (`M m³` → `bbl/d`). HTML (2018–2023) and PDF (2024+, `pypdf`) reports reduce to the same text rows; the number locale is detected per report, the period comes from the report itself, and each section must sum to its `Total` row within rounding. Field-months with no volume in any stream are dropped.
+- **Geo (`EPSG:4326`, all three layers; download links resolved by label on the ENS pages):**
+  - `geo/fields`: field delineations (`EPSG:23031`), licence parts (`Hejre - 5/98 part`) and Halfdan sub-areas (Sif, Igor) dissolved onto production names (`Tyra Southeast` → `Tyra SE`, `South Arne` → `Syd Arne`); `area_km2` computed in `EPSG:23031`.
+  - `geo/facilities`: offshore installations (66) with operator, status, start year, water depth, and `fields` linked by name prefix (`Tyra SEA` → `Tyra SE`, `Stine` → `Siri`).
+  - `geo/wells`: *All oil and gas wells* workbook (835 wells; ED50 `EPSG:4230` DMS coordinates, spud classification as `status`). Wells carry no `field_id` because production is field-level.
 
 ---
 

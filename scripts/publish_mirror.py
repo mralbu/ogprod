@@ -135,6 +135,13 @@ complete terms.
   - Terms: State of Alaska Public Records (public domain with standard agency disclaimer)
   - Attribution: Credit Alaska Oil and Gas Conservation Commission (AOGCC) and Alaska Department
     of Natural Resources (ADNR) Division of Oil & Gas.
+- **`denmark` — Danish Energy Agency (ENS):**
+  - Portal: [Monthly and yearly production][dk-prod], [Shape files for maps][dk-geo] &
+    [Drilling activities][dk-wells]
+  - Terms: Public data published by the Danish Energy Agency (no explicit licence posted on
+    `ens.dk`); redistributed with source attribution
+  - Attribution: Credit the Danish Energy Agency (Energistyrelsen), normalized by `ogprod`
+    (gas converted from 0 °C `Nm³` to 15 °C `Sm³`).
 
 [anp-portal]: https://www.gov.br/anp/pt-br/centrais-de-conteudo/dados-abertos/fase-de-desenvolvimento-e-producao
 [br-decree]: https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2016/decreto/d8777.htm
@@ -164,6 +171,9 @@ complete terms.
 [it-titoli]: https://unmig.mase.gov.it/ricerca-e-coltivazione-di-idrocarburi/elenco-dei-titoli-minerari/
 [ak-prod]: https://www.commerce.alaska.gov/web/aogcc/data.aspx
 [ak-gis]: https://dog.dnr.alaska.gov/Information/MapsAndGis
+[dk-prod]: https://ens.dk/en/energy-sources/monthly-and-yearly-production
+[dk-geo]: https://ens.dk/en/energy-sources/oil-and-gas-related-data/shape-files-oil-and-gas-maps
+[dk-wells]: https://ens.dk/en/energy-sources/oil-and-gas-related-data/drilling-activities
 
 ### Modifications Made by `ogprod`
 
@@ -182,9 +192,10 @@ Relative to the raw publisher files, `ogprod` has:
 All data is provided **"as is"** without warranty of accuracy or completeness. None of the
 upstream publishers (ANP, Sodir / Norwegian Offshore Directorate, SENER / CNIH, Pemex,
 NSTA, Secretaría de Energía de la Nación, TNO / NLOG, ANH, BSEE / BOEM, Guyana Ministry
-of Natural Resources, MASE / UNMIG, or AOGCC / ADNR) endorse, sponsor, or are affiliated
-with `ogprod`. Per Sodir's open-data disclaimer, Norwegian positional data accuracy is
-approximately +/- 0-300 m and shall not be used for navigational purposes.
+of Natural Resources, MASE / UNMIG, AOGCC / ADNR, or the Danish Energy Agency) endorse,
+sponsor, or are affiliated with `ogprod`. Per Sodir's open-data disclaimer, Norwegian
+positional data accuracy is approximately +/- 0-300 m and shall not be used for
+navigational purposes.
 
 ## Usage
 
@@ -200,6 +211,7 @@ ogprod ingest us-gom --year 2026
 ogprod ingest guyana
 ogprod ingest italy
 ogprod ingest us-ak
+ogprod ingest denmark
 ```
 """
 
@@ -365,6 +377,20 @@ the upstream terms for each source partition they use:
                  (bbl/d, e3m3/d), preserved gross wellhead gas (with separate gas injection),
                  appended field-level NGL rows, dissolved ADNR Unit/Participating Area
                  polygons, and reprojected geometries to GeoParquet 1.1 (EPSG:4326).
+
+* source=denmark (production/source=denmark/**, geo/*/denmark.parquet)
+  Publisher: Danish Energy Agency (Energistyrelsen, ENS)
+  Source: https://ens.dk/en/energy-sources/monthly-and-yearly-production
+          https://ens.dk/en/energy-sources/oil-and-gas-related-data/shape-files-oil-and-gas-maps
+          https://ens.dk/en/energy-sources/oil-and-gas-related-data/drilling-activities
+  Terms: Public data published by the Danish Energy Agency; ens.dk posts no explicit
+         licence for these files. Redistributed with source attribution.
+  Attribution: Credit the Danish Energy Agency as source.
+  Modifications: ogprod parsed the monthly HTML/PDF field reports into calendar-day average
+                 rates (bbl/d, e3m3/d; gas converted from 0 °C Nm³ to 15 °C Sm³), dissolved
+                 licence-part field delineations onto production field names, converted
+                 ED50 DMS well coordinates, and reprojected geometries to GeoParquet 1.1
+                 (EPSG:4326).
 
 3. Disclaimer
 -------------
