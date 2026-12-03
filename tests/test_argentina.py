@@ -332,9 +332,9 @@ def test_argentina_end_to_end_mock_ingest_audit_and_web_export(tmp_path: Path) -
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         url = str(request.url)
-        if "energia-produccion-petroleo-gas-por-pozo-capitulo-iv" in url:
+        if "produccion-de-petroleo-y-gas-por-pozo" in url:
             return httpx2.Response(200, json=prod_pkg)
-        if "energia-produccion-hidrocarburos---yacimientos" in url:
+        if "produccion-hidrocarburos-yacimientos" in url:
             return httpx2.Response(200, json=fields_pkg)
         if url.endswith("cap_iv_2024.csv"):
             return httpx2.Response(
@@ -490,3 +490,41 @@ def test_argentina_idareayacimiento_separates_homonym_fields_in_prod_and_geo(
     )
     fields = argentina.Argentina().parse_geo(schema.GeoKind.FIELDS, [fields_csv])
     assert set(fields["field_id"]) == {"ETR1", "ETR2"}
+
+
+def test_ckan_resources_queries_energy_ministry_catalog() -> None:
+    seen: list[httpx2.URL] = []
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        seen.append(req.url)
+        return httpx2.Response(
+            200, json={"success": True, "result": {"resources": [{"name": "x"}]}}
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as client:
+        resources = argentina._ckan_resources(client, "produccion-de-petroleo-y-gas-por-pozo")
+
+    assert resources == [{"name": "x"}]
+    assert seen[0].host == "datos.energia.gob.ar"
+    assert seen[0].params["id"] == "produccion-de-petroleo-y-gas-por-pozo"
+
+
+def test_parse_geo_fields_shapefile_truncated_headers(tmp_path: Path) -> None:
+    gdf = gpd.GeoDataFrame(
+        {
+            "idya": ["CHA", "BAN"],
+            "areayacimi": ["CHAÑARES HERRADOS", "CERRO BANDERA"],
+            "empresa_in": ["CHAÑARES ENERGIA S.A.", "OILSTONE ENERGIA S.A."],
+            "empresa_op": ["TANGO ENERGY ARGENTINA S.A.", "OILSTONE ENERGIA S.A."],
+        },
+        geometry=[shapely.box(-69.0, -38.8, -68.8, -38.6), shapely.box(-68.0, -45.8, -67.8, -45.6)],
+        crs=schema.GEO_CRS,
+    )
+    shp = tmp_path / "yacimientos.shp"
+    gdf.to_file(shp)
+
+    fields = argentina.Argentina().parse_geo(schema.GeoKind.FIELDS, [shp]).set_index("field_id")
+
+    assert set(fields.index) == {"CHA", "BAN"}
+    assert fields.loc["CHA", "field_name"] == "Chañares Herrados"
+    assert fields.loc["CHA", "operator"] == "Tango Energy Argentina S.A."

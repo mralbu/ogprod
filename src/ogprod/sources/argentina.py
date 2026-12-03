@@ -1,9 +1,9 @@
 """Argentina Secretaría de Energía (Capítulo IV) production & spatial connector.
 
 Production (2006-present, Res. 319/93 Capítulo IV) is published as per-year well
-CSVs on the national energy open-data catalog (CKAN via ``datos.gob.ar`` /
-``datos.energia.gob.ar``), with oil, water, and water injection in ``m³`` and
-gas, gas injection, and CO₂ injection in ``10³ m³``.
+CSVs on the Secretaría de Energía CKAN catalog (``datos.energia.gob.ar``), with
+oil, water, and water injection in ``m³`` and gas, gas injection, and CO₂
+injection in ``10³ m³``.
 
 Per ADR 0011, Argentina (~85k wells, ~17.6M well-months) defaults to field-level
 (``yacimiento``) production in Layer 1 / the Hugging Face mirror and omits
@@ -34,13 +34,14 @@ import shapely
 from ogprod import geo, schema, units
 from ogprod.sources import base
 
-_DOCS_URL = "https://datos.gob.ar/dataset/energia-produccion-petroleo-gas-por-pozo-capitulo-iv"
+_DOCS_URL = "https://datos.energia.gob.ar/dataset/produccion-de-petroleo-y-gas-por-pozo"
 _LICENCE = "CC BY 4.0 — Secretaría de Energía de la Nación (datos.gob.ar)"
 _LICENCE_URL = "https://creativecommons.org/licenses/by/4.0/"
 
-_CKAN_PACKAGE_SHOW_URL = "https://datos.gob.ar/api/3/action/package_show"
-_PROD_DATASET_ID = "energia-produccion-petroleo-gas-por-pozo-capitulo-iv"
-_FIELDS_DATASET_ID = "energia-produccion-hidrocarburos---yacimientos"
+# datos.gob.ar mirrors this catalog with stale resource URLs (404); query the source CKAN.
+_CKAN_PACKAGE_SHOW_URL = "https://datos.energia.gob.ar/api/3/action/package_show"
+_PROD_DATASET_ID = "produccion-de-petroleo-y-gas-por-pozo"
+_FIELDS_DATASET_ID = "produccion-hidrocarburos-yacimientos"
 
 # Match standard yearly Capítulo IV CSVs only, skipping "(DDJJ abiertas y cerradas)"
 # lookalikes and summary/unconventional tables.
@@ -611,7 +612,10 @@ def _parse_fields_geo(paths: list[Path]) -> gpd.GeoDataFrame:
         return schema.empty_geo(schema.GeoKind.FIELDS)
     gdf = _load_geo_source(paths[0])
     cols = {_norm_header(str(c)): c for c in gdf.columns if c != gdf.geometry.name}
-    name_col = _first_col(cols, ("yacimiento", "areayacimiento", "nombre_yac", "nombre"))
+    # Shapefile DBF headers are truncated to 10 chars (areayacimi, empresa_op).
+    name_col = _first_col(
+        cols, ("yacimiento", "areayacimiento", "areayacimi", "nombre_yac", "nombre")
+    )
     if name_col is None:
         raise ValueError(f"not an Argentina yacimientos geo file; columns: {sorted(gdf.columns)}")
 
@@ -620,7 +624,9 @@ def _parse_fields_geo(paths: list[Path]) -> gpd.GeoDataFrame:
     work = work.loc[~name_keys.isin(_MISSING_SENTINELS)].copy()
     if len(work) == 0:
         return schema.empty_geo(schema.GeoKind.FIELDS)
-    code_col = _first_col(cols, ("cod_yacimiento", "cod_yacimi", "idareayacimiento", "codigo"))
+    code_col = _first_col(
+        cols, ("cod_yacimiento", "cod_yacimi", "idareayacimiento", "idya", "codigo")
+    )
     clean_names = name_keys.loc[work.index].astype("string")
     if code_col is not None:
         codes = _clean_field_code(work[code_col])
@@ -636,7 +642,17 @@ def _parse_fields_geo(paths: list[Path]) -> gpd.GeoDataFrame:
     dissolved = with_geom.dissolve(by="_fid", aggfunc="first").reset_index()
 
     n = len(dissolved)
-    op_col = _first_col(cols, ("empresa", "empresa_informante", "empresa_in", "operador"))
+    op_col = _first_col(
+        cols,
+        (
+            "empresa",
+            "empresa_operadora",
+            "empresa_op",
+            "operador",
+            "empresa_informante",
+            "empresa_in",
+        ),
+    )
     area_col = _first_col(cols, ("superficie", "sup_km2", "area_km2"))
     basin = _normalize_basin(dissolved[cols["cuenca"]] if "cuenca" in cols else None, n)
     region = _normalize_region(dissolved[cols["provincia"]] if "provincia" in cols else None, n)
