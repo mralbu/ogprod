@@ -1,5 +1,5 @@
 import type { FeatureCollection } from "geojson";
-import { Layers, Waves } from "lucide-react";
+import { Layers, Map as MapIcon, Satellite, Waves } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
@@ -10,6 +10,7 @@ import {
   type BasemapSpec,
   buildFallbackLayers,
   buildOceanTerrainLayers,
+  buildSatelliteLayer,
   buildSelectionFilter,
   buildSourceFocusPaint,
   buildVectorLayers,
@@ -18,14 +19,19 @@ import {
   FACILITY_ICON_ID,
   FALLBACK_BASEMAP,
   findOceanInsertBeforeId,
+  findSatelliteInsertBeforeId,
   getOverlayContrastForBasemap,
   getOverviewView,
   INITIAL_MAP_ZOOM,
   isLayerZoomHidden,
+  MAP_MAX_ZOOM,
   OCEAN_DEM_SOURCE_ID,
   OCEAN_DEM_SOURCE_SPEC,
   OCEAN_LAYER_IDS,
   PRIMARY_BASEMAP,
+  SATELLITE_LAYER_ID,
+  SATELLITE_SOURCE_ID,
+  SATELLITE_SOURCE_SPEC,
   shouldTriggerBasemapFallback,
 } from "../lib/mapStyle";
 import { formatCountryName } from "../lib/sourceLabels";
@@ -125,7 +131,7 @@ export function MapPane({
       center: overview.center,
       zoom: overview.zoom,
       minZoom: 0.6,
-      maxZoom: 16,
+      maxZoom: MAP_MAX_ZOOM,
       attributionControl: false,
     });
     map.addControl(
@@ -420,6 +426,14 @@ export function MapPane({
           map.addLayer(layer, beforeId);
         }
       }
+    } else if (basemapMode === "satellite") {
+      if (!map.getSource(SATELLITE_SOURCE_ID)) {
+        map.addSource(SATELLITE_SOURCE_ID, SATELLITE_SOURCE_SPEC);
+      }
+      if (!map.getLayer(SATELLITE_LAYER_ID)) {
+        const beforeId = findSatelliteInsertBeforeId(map.getStyle()?.layers);
+        map.addLayer(buildSatelliteLayer(), beforeId);
+      }
     }
 
     const oceanVisibility = basemapMode === "ocean" ? "visible" : "none";
@@ -428,13 +442,32 @@ export function MapPane({
         map.setLayoutProperty(id, "visibility", oceanVisibility);
       }
     }
+    if (map.getLayer(SATELLITE_LAYER_ID)) {
+      map.setLayoutProperty(
+        SATELLITE_LAYER_ID,
+        "visibility",
+        basemapMode === "satellite" ? "visible" : "none",
+      );
+    }
 
     const contrast = getOverlayContrastForBasemap(basemapMode);
+    if (map.getLayer("fields-outline")) {
+      map.setPaintProperty("fields-outline", "line-color", contrast.fieldOutlineColor);
+    }
+    const fieldsSelected = map.getLayer("fields-selected");
+    if (fieldsSelected?.type === "line") {
+      map.setPaintProperty("fields-selected", "line-color", contrast.fieldSelectedColor);
+    } else if (fieldsSelected?.type === "circle") {
+      map.setPaintProperty("fields-selected", "circle-stroke-color", contrast.fieldSelectedColor);
+    }
     if (map.getLayer("facilities-symbol")) {
       map.setPaintProperty("facilities-symbol", "icon-halo-width", contrast.facilityHaloWidth);
     }
     if (map.getLayer("wells-circle")) {
       map.setPaintProperty("wells-circle", "circle-stroke-width", contrast.wellStrokeWidth);
+    }
+    if (map.getLayer("wells-selected")) {
+      map.setPaintProperty("wells-selected", "circle-stroke-color", contrast.wellSelectedColor);
     }
   }, [basemapMode, mapReady, styleRevision]);
 
@@ -574,32 +607,77 @@ export function MapPane({
         onToggleWells={setShowWells}
       />
 
-      <OceanBasemapButton
-        active={basemapMode === "ocean"}
-        onToggle={() => setBasemapMode((m) => (m === "ocean" ? "light" : "ocean"))}
-      />
+      <BasemapSwitcher mode={basemapMode} onChange={setBasemapMode} />
 
       <MapLegend unitSystem={unitSystem} />
     </section>
   );
 }
 
-function OceanBasemapButton({ active, onToggle }: { active: boolean; onToggle: () => void }) {
+const BASEMAP_OPTIONS: {
+  mode: BasemapMode;
+  label: string;
+  title: string;
+  activeClass: string;
+  Icon: typeof MapIcon;
+}[] = [
+  {
+    mode: "light",
+    label: "Light basemap",
+    title: "Light map",
+    activeClass: "bg-slate-800 text-white hover:bg-slate-900",
+    Icon: MapIcon,
+  },
+  {
+    mode: "ocean",
+    label: "Ocean terrain basemap",
+    title: "Ocean terrain",
+    activeClass: "bg-sky-600 text-white hover:bg-sky-700",
+    Icon: Waves,
+  },
+  {
+    mode: "satellite",
+    label: "Satellite basemap",
+    title: "Satellite imagery (Esri)",
+    activeClass: "bg-emerald-700 text-white hover:bg-emerald-800",
+    Icon: Satellite,
+  },
+];
+
+function BasemapSwitcher({
+  mode,
+  onChange,
+}: {
+  mode: BasemapMode;
+  onChange: (mode: BasemapMode) => void;
+}) {
   return (
-    <button
-      type="button"
-      aria-label="Toggle ocean terrain basemap"
-      aria-pressed={active}
-      title={active ? "Ocean terrain: On" : "Ocean terrain: Off"}
-      onClick={onToggle}
-      className={
-        active
-          ? "absolute right-[10px] top-[78px] z-10 flex h-[29px] w-[29px] cursor-pointer items-center justify-center rounded-[4px] bg-sky-600 text-white shadow-[0_0_0_2px_rgba(0,0,0,0.1)] transition-colors hover:bg-sky-700"
-          : "absolute right-[10px] top-[78px] z-10 flex h-[29px] w-[29px] cursor-pointer items-center justify-center rounded-[4px] bg-white text-slate-700 shadow-[0_0_0_2px_rgba(0,0,0,0.1)] transition-colors hover:bg-slate-50"
-      }
+    <div
+      role="group"
+      aria-label="Basemap style"
+      className="absolute right-[10px] top-[78px] z-10 flex flex-col divide-y divide-slate-200 overflow-hidden rounded-[4px] bg-white shadow-[0_0_0_2px_rgba(0,0,0,0.1)]"
     >
-      <Waves className="h-4 w-4" />
-    </button>
+      {BASEMAP_OPTIONS.map(({ mode: optionMode, label, title, activeClass, Icon }) => {
+        const active = mode === optionMode;
+        return (
+          <button
+            key={optionMode}
+            type="button"
+            aria-label={label}
+            aria-pressed={active}
+            title={title}
+            onClick={() => onChange(optionMode)}
+            className={
+              active
+                ? `flex h-[29px] w-[29px] cursor-pointer items-center justify-center transition-colors ${activeClass}`
+                : "flex h-[29px] w-[29px] cursor-pointer items-center justify-center bg-white text-slate-700 transition-colors hover:bg-slate-50"
+            }
+          >
+            <Icon className="h-4 w-4" />
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

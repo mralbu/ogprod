@@ -778,7 +778,7 @@ describe("MapPane popup DOM escaping", () => {
     expect(popupNode.textContent).toContain("<script>alert(2)</script>");
   });
 
-  it("toggles between Light and Ocean basemap modes via the ocean terrain button", () => {
+  it("switches mutually exclusively between Light, Ocean, and Satellite basemap modes", () => {
     render(
       <MapPane
         meta={TEST_META}
@@ -790,14 +790,29 @@ describe("MapPane popup DOM escaping", () => {
       />,
     );
 
-    const oceanBtn = screen.getByRole("button", { name: "Toggle ocean terrain basemap" });
+    const group = screen.getByRole("group", { name: "Basemap style" });
+    const lightBtn = within(group).getByRole("button", { name: "Light basemap" });
+    const oceanBtn = within(group).getByRole("button", { name: "Ocean terrain basemap" });
+    const satBtn = within(group).getByRole("button", { name: "Satellite basemap" });
+
+    expect(lightBtn.getAttribute("aria-pressed")).toBe("true");
     expect(oceanBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(satBtn.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(oceanBtn);
+    expect(lightBtn.getAttribute("aria-pressed")).toBe("false");
     expect(oceanBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(satBtn.getAttribute("aria-pressed")).toBe("false");
 
-    fireEvent.click(oceanBtn);
+    fireEvent.click(satBtn);
+    expect(lightBtn.getAttribute("aria-pressed")).toBe("false");
     expect(oceanBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(satBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(lightBtn);
+    expect(lightBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(oceanBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(satBtn.getAttribute("aria-pressed")).toBe("false");
   });
 });
 

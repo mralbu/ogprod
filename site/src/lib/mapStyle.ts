@@ -11,9 +11,10 @@ export const MAP_LAYER_MIN_ZOOM = {
 
 export const INITIAL_MAP_ZOOM = 2.1;
 export const MOBILE_OVERVIEW_ZOOM = 1.0;
+export const MAP_MAX_ZOOM = 18;
 export const FACILITY_ICON_ID = "facility-diamond";
 
-export type BasemapMode = "light" | "ocean";
+export type BasemapMode = "light" | "ocean" | "satellite";
 
 export interface BasemapSpec {
   id: "openfreemap" | "versatiles";
@@ -43,6 +44,20 @@ export const OCEAN_DEM_SOURCE_SPEC: maplibregl.RasterDEMSourceSpecification = {
   url: "https://tiles.openwaters.io/seascape/raster.json",
   encoding: "terrarium",
   tileSize: 512,
+};
+
+export const SATELLITE_SOURCE_ID = "esri-world-imagery";
+export const SATELLITE_LAYER_ID = "satellite-imagery";
+
+export const SATELLITE_SOURCE_SPEC: maplibregl.RasterSourceSpecification = {
+  type: "raster",
+  tiles: [
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  ],
+  tileSize: 256,
+  maxzoom: MAP_MAX_ZOOM,
+  attribution:
+    "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
 };
 
 /**
@@ -104,7 +119,31 @@ export function buildOceanTerrainLayers(): maplibregl.LayerSpecification[] {
   ];
 }
 
+/** Raster imagery layer for the "satellite" basemap mode, mildly desaturated for overlay contrast. */
+export function buildSatelliteLayer(): maplibregl.LayerSpecification {
+  return {
+    id: SATELLITE_LAYER_ID,
+    type: "raster",
+    source: SATELLITE_SOURCE_ID,
+    paint: {
+      "raster-opacity": 0.94,
+      "raster-saturation": -0.15,
+    },
+  };
+}
+
 const WATER_FILL_LAYER_IDS = new Set(["water", "water-ocean"]);
+const SATELLITE_ABOVE_ID_RE = /(boundary|border|admin)/i;
+const OGPROD_LAYER_IDS = new Set([
+  "fields-fill",
+  "fields-outline",
+  "fields-selected",
+  "wells-circle",
+  "wells-selected",
+  "facilities-symbol",
+  "fields-label",
+  "facilities-selected",
+]);
 
 /**
  * Find the first style layer immediately above the basemap's ocean/water fill so
@@ -122,22 +161,58 @@ export function findOceanInsertBeforeId(
   return styleLayers.find((l) => l.id === "fields-fill")?.id;
 }
 
+/**
+ * Find the first basemap border or label layer so satellite imagery covers opaque
+ * land/water fills while keeping borders, place labels, and ogprod data on top.
+ */
+export function findSatelliteInsertBeforeId(
+  styleLayers: readonly { id: string; type?: string }[] | undefined,
+): string | undefined {
+  if (!styleLayers?.length) return undefined;
+  for (const layer of styleLayers) {
+    if (OGPROD_LAYER_IDS.has(layer.id)) continue;
+    if (layer.type === "symbol" || SATELLITE_ABOVE_ID_RE.test(layer.id)) {
+      return layer.id;
+    }
+  }
+  return styleLayers.find((l) => l.id === "fields-fill")?.id;
+}
+
 export function getOverlayContrastForBasemap(mode: BasemapMode): {
   fieldFillOpacity: number;
+  fieldOutlineColor: string;
+  fieldSelectedColor: string;
   facilityHaloWidth: number;
   wellStrokeWidth: number;
+  wellSelectedColor: string;
 } {
+  if (mode === "satellite") {
+    return {
+      fieldFillOpacity: 0.56,
+      fieldOutlineColor: "#fbbf24",
+      fieldSelectedColor: "#ffffff",
+      facilityHaloWidth: 2.0,
+      wellStrokeWidth: 1.3,
+      wellSelectedColor: "#ffffff",
+    };
+  }
   if (mode === "ocean") {
     return {
       fieldFillOpacity: 0.62,
+      fieldOutlineColor: "#92400e",
+      fieldSelectedColor: "#0f172a",
       facilityHaloWidth: 1.8,
       wellStrokeWidth: 1.1,
+      wellSelectedColor: "#0f172a",
     };
   }
   return {
     fieldFillOpacity: 0.48,
+    fieldOutlineColor: "#92400e",
+    fieldSelectedColor: "#0f172a",
     facilityHaloWidth: 1.4,
     wellStrokeWidth: 0.8,
+    wellSelectedColor: "#0f172a",
   };
 }
 
@@ -146,6 +221,7 @@ const NON_FALLBACK_SOURCE_IDS = new Set([
   "fields-fallback",
   "facilities-fallback",
   OCEAN_DEM_SOURCE_ID,
+  SATELLITE_SOURCE_ID,
 ]);
 const OPENFREEMAP_SOURCE_IDS = new Set(["openmaptiles", "ne2_shaded"]);
 

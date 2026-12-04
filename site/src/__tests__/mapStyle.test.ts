@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildFallbackLayers,
   buildOceanTerrainLayers,
+  buildSatelliteLayer,
   buildSelectionFilter,
   buildSourceFocusPaint,
   buildVectorLayers,
@@ -11,6 +12,7 @@ import {
   FACILITY_ICON_ID,
   FALLBACK_BASEMAP,
   findOceanInsertBeforeId,
+  findSatelliteInsertBeforeId,
   getOverlayContrastForBasemap,
   getOverviewView,
   INITIAL_MAP_ZOOM,
@@ -21,6 +23,9 @@ import {
   OCEAN_HILLSHADE_LAYER_ID,
   OCEAN_RELIEF_LAYER_ID,
   PRIMARY_BASEMAP,
+  SATELLITE_LAYER_ID,
+  SATELLITE_SOURCE_ID,
+  SATELLITE_SOURCE_SPEC,
   shouldTriggerBasemapFallback,
 } from "../lib/mapStyle";
 
@@ -222,6 +227,56 @@ describe("ocean terrain basemap layers", () => {
     expect(ocean.fieldFillOpacity).toBeGreaterThan(light.fieldFillOpacity);
     expect(ocean.facilityHaloWidth).toBeGreaterThan(light.facilityHaloWidth);
     expect(ocean.wellStrokeWidth).toBeGreaterThan(light.wellStrokeWidth);
+  });
+});
+
+describe("satellite basemap layer", () => {
+  it("builds a raster layer backed by Esri World Imagery with attribution", () => {
+    const layer = buildSatelliteLayer();
+    expect(layer.id).toBe(SATELLITE_LAYER_ID);
+    expect(layer.type).toBe("raster");
+    if ("source" in layer) {
+      expect(layer.source).toBe(SATELLITE_SOURCE_ID);
+    }
+    expect(SATELLITE_SOURCE_SPEC.tiles?.[0]).toContain("arcgisonline.com");
+    expect(SATELLITE_SOURCE_SPEC.attribution).toContain("Esri");
+  });
+
+  it("inserts satellite imagery beneath basemap borders and labels while skipping ogprod layers", () => {
+    expect(
+      findSatelliteInsertBeforeId([
+        { id: "background", type: "background" },
+        { id: "water", type: "fill" },
+        { id: "boundary_country", type: "line" },
+        { id: "place_city", type: "symbol" },
+      ]),
+    ).toBe("boundary_country");
+    expect(
+      findSatelliteInsertBeforeId([
+        { id: "background", type: "background" },
+        { id: "place_city", type: "symbol" },
+      ]),
+    ).toBe("place_city");
+    expect(
+      findSatelliteInsertBeforeId([
+        { id: "background", type: "background" },
+        { id: "fields-fill", type: "fill" },
+        { id: "fields-label", type: "symbol" },
+      ]),
+    ).toBe("fields-fill");
+    expect(findSatelliteInsertBeforeId([])).toBeUndefined();
+  });
+
+  it("ignores esri-world-imagery errors for basemap fallback and adapts overlay contrast", () => {
+    expect(shouldTriggerBasemapFallback({ sourceId: SATELLITE_SOURCE_ID }, true)).toBe(false);
+    const light = getOverlayContrastForBasemap("light");
+    const sat = getOverlayContrastForBasemap("satellite");
+    expect(sat.fieldFillOpacity).toBeGreaterThan(light.fieldFillOpacity);
+    expect(sat.facilityHaloWidth).toBeGreaterThan(light.facilityHaloWidth);
+    expect(sat.wellStrokeWidth).toBeGreaterThan(light.wellStrokeWidth);
+    expect(sat.fieldOutlineColor).not.toBe(light.fieldOutlineColor);
+    expect(sat.fieldSelectedColor).toBe("#ffffff");
+    expect(sat.wellSelectedColor).toBe("#ffffff");
   });
 });
 
