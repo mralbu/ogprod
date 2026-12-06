@@ -88,7 +88,13 @@ wells = db.wells()  # GeoParquet 1.1 well points
 
 ### Web Visualization (`site/`)
 
-Export Layer-2 static assets (rollups, search index, `meta.json`, `llms.txt`, and `ogprod.pmtiles` via Felt's `tippecanoe`) and run the MapLibre + ECharts + lazy DuckDB-WASM explorer:
+Launch the standalone local explorer backed directly by DuckDB on your local store (after `just build-web` in a repo checkout, or out of the box from a built wheel):
+
+```sh
+uv run ogprod serve --data-dir ./data --open
+```
+
+Or export Layer-2 static assets (rollups, search index, `meta.json`, `llms.txt`, and `ogprod.pmtiles` via Felt's `tippecanoe`) and run the MapLibre + ECharts + lazy DuckDB-WASM explorer with Vite:
 
 ```sh
 uv run ogprod export-web --sync-mirror --out-dir site/public/data --data-dir ./data
