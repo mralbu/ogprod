@@ -34,6 +34,10 @@ export function pmtilesUrl(): string {
   return dataUrl("tiles/ogprod.pmtiles");
 }
 
+export function geoJsonUrl(filename: string): string {
+  return dataUrl(`geo/${filename.replace(/^\/+/, "")}`);
+}
+
 export function llmsTxtUrl(): string {
   const base = import.meta.env.BASE_URL ?? "/";
   const normalizedBase = base.endsWith("/") ? base : `${base}/`;
@@ -111,4 +115,21 @@ export function loadSearchIndex(): Promise<SearchEntry[]> {
     });
   }
   return searchIndexPromise;
+}
+
+export async function loadLocalWellSeries(
+  source: string,
+  wellId: string,
+  signal?: AbortSignal,
+): Promise<MonthlyPoint[]> {
+  const qs = new URLSearchParams({ source, id: wellId }).toString();
+  const relativePath = `well.json?${qs}`;
+  const resp = await fetch(dataUrl(relativePath), { signal });
+  if (resp.status === 404) {
+    return [];
+  }
+  if (!resp.ok) {
+    throw new HttpStatusError(relativePath, resp.status);
+  }
+  return (await resp.json()) as MonthlyPoint[];
 }

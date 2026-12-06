@@ -8,6 +8,7 @@ import {
   loadFacilityMonthlyShard,
   loadFieldMonthlyShard,
   loadInitialBundle,
+  loadLocalWellSeries,
   loadSearchIndex,
 } from "./lib/dataClient";
 import { queryWellSeriesFromMirror, resolveWellQueryPlan } from "./lib/duckdbWell";
@@ -184,6 +185,24 @@ export function App() {
       const wellKey = `${selection.source}:${selection.id}`;
 
       const runWellQuery = (firstYear?: number, lastYear?: number) => {
+        if (meta.local) {
+          void loadLocalWellSeries(selection.source, selection.id, controller.signal)
+            .then((rows) => {
+              if (cancelled || controller.signal.aborted) return;
+              setSeries(rows);
+              if (rows.length === 0) {
+                setWellNoSeriesReason("no_well_history");
+              }
+              setLoadingSeries(false);
+            })
+            .catch((err: unknown) => {
+              if (cancelled || controller.signal.aborted) return;
+              setSeries([]);
+              setSeriesError(err instanceof Error ? err.message : String(err));
+              setLoadingSeries(false);
+            });
+          return;
+        }
         const plan = resolveWellQueryPlan({
           sourceEntityType: srcMeta?.entity_type,
           firstYear,

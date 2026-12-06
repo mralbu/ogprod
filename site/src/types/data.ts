@@ -78,6 +78,7 @@ export interface SourceMeta {
 export interface SiteMeta {
   schema_version: number;
   generated_at: string;
+  local?: boolean;
   mirror: {
     repo: string;
     revision: string;

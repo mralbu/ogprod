@@ -220,6 +220,10 @@ const NON_FALLBACK_SOURCE_IDS = new Set([
   "ogprod",
   "fields-fallback",
   "facilities-fallback",
+  "local-fields",
+  "local-field-centroids",
+  "local-facilities",
+  "local-wells",
   OCEAN_DEM_SOURCE_ID,
   SATELLITE_SOURCE_ID,
 ]);
@@ -689,6 +693,32 @@ export function buildVectorLayers(
       },
     },
   ];
+}
+
+export const LOCAL_GEOJSON_SOURCES: Record<string, string> = {
+  fields: "local-fields",
+  field_centroids: "local-field-centroids",
+  facilities: "local-facilities",
+  wells: "local-wells",
+};
+
+/**
+ * Reuse the full vector-tile layer styling against local GeoJSON sources so
+ * `ogprod serve` renders field ringfences, labels, facilities, and wells
+ * without requiring tippecanoe PMTiles.
+ */
+export function buildLocalGeoJsonLayers(
+  labelFont: string[] = PRIMARY_BASEMAP.labelFont,
+): maplibregl.LayerSpecification[] {
+  return buildVectorLayers(labelFont).map((layer) => {
+    const raw = { ...layer } as Record<string, unknown>;
+    const sourceLayer = typeof raw["source-layer"] === "string" ? raw["source-layer"] : "";
+    delete raw["source-layer"];
+    if (sourceLayer && LOCAL_GEOJSON_SOURCES[sourceLayer]) {
+      raw.source = LOCAL_GEOJSON_SOURCES[sourceLayer];
+    }
+    return raw as unknown as maplibregl.LayerSpecification;
+  });
 }
 
 export function buildFallbackLayers(): maplibregl.LayerSpecification[] {

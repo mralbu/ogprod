@@ -4,11 +4,12 @@ import * as maplibregl from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Protocol } from "pmtiles";
 import { useEffect, useRef, useState } from "react";
-import { pmtilesUrl } from "../lib/dataClient";
+import { geoJsonUrl, pmtilesUrl } from "../lib/dataClient";
 import {
   type BasemapMode,
   type BasemapSpec,
   buildFallbackLayers,
+  buildLocalGeoJsonLayers,
   buildOceanTerrainLayers,
   buildSatelliteLayer,
   buildSelectionFilter,
@@ -24,6 +25,7 @@ import {
   getOverviewView,
   INITIAL_MAP_ZOOM,
   isLayerZoomHidden,
+  LOCAL_GEOJSON_SOURCES,
   MAP_MAX_ZOOM,
   OCEAN_DEM_SOURCE_ID,
   OCEAN_DEM_SOURCE_SPEC,
@@ -167,6 +169,40 @@ export function MapPane({
           });
         }
         for (const layer of buildVectorLayers(activeBasemap.labelFont)) {
+          if (!map.getLayer(layer.id)) {
+            map.addLayer(layer);
+          }
+        }
+      } else if (meta.local) {
+        if (!map.getSource(LOCAL_GEOJSON_SOURCES.fields)) {
+          map.addSource(LOCAL_GEOJSON_SOURCES.fields, {
+            type: "geojson",
+            data: geoJsonUrl("fields.geojson"),
+          });
+        }
+        if (!map.getSource(LOCAL_GEOJSON_SOURCES.field_centroids)) {
+          map.addSource(LOCAL_GEOJSON_SOURCES.field_centroids, {
+            type: "geojson",
+            data: buildFallbackGeoJson(
+              fieldsSummary as unknown as { lon: number | null; lat: number | null }[],
+            ),
+          });
+        }
+        if (!map.getSource(LOCAL_GEOJSON_SOURCES.facilities)) {
+          map.addSource(LOCAL_GEOJSON_SOURCES.facilities, {
+            type: "geojson",
+            data: buildFallbackGeoJson(
+              facilitiesSummary as unknown as { lon: number | null; lat: number | null }[],
+            ),
+          });
+        }
+        if (!map.getSource(LOCAL_GEOJSON_SOURCES.wells)) {
+          map.addSource(LOCAL_GEOJSON_SOURCES.wells, {
+            type: "geojson",
+            data: geoJsonUrl("wells.geojson"),
+          });
+        }
+        for (const layer of buildLocalGeoJsonLayers(activeBasemap.labelFont)) {
           if (!map.getLayer(layer.id)) {
             map.addLayer(layer);
           }
@@ -355,7 +391,7 @@ export function MapPane({
       mapRef.current = null;
       setMapReady(false);
     };
-  }, [meta.has_tiles, fieldsSummary, facilitiesSummary]);
+  }, [meta.has_tiles, meta.local, fieldsSummary, facilitiesSummary]);
 
   useEffect(() => {
     const map = mapRef.current;

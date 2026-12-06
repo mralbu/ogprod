@@ -4,6 +4,7 @@ import {
   loadFacilityMonthlyShard,
   loadFieldMonthlyShard,
   loadInitialBundle,
+  loadLocalWellSeries,
   loadSearchIndex,
 } from "../lib/dataClient";
 
@@ -119,5 +120,27 @@ describe("dataClient cache eviction and 404 handling", () => {
       .fn<typeof fetch>()
       .mockResolvedValue(new Response("bad gateway", { status: 502 }));
     await expect(loadInitialBundle()).rejects.toThrow(/502/);
+  });
+
+  it("queries local well series with encoded query params and maps 404 to empty", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ p: "2025-01-01", oil_prod: 1234.5 }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("not found", { status: 404 }))
+      .mockResolvedValueOnce(new Response("boom", { status: 500 }));
+    globalThis.fetch = fetchMock;
+
+    const rows = await loadLocalWellSeries("brazil", "35/11-12 A");
+    expect(rows).toEqual([{ p: "2025-01-01", oil_prod: 1234.5 }]);
+    const requestedUrl = String(fetchMock.mock.calls[0]?.[0] ?? "");
+    expect(requestedUrl).toContain("data/well.json?source=brazil&id=35%2F11-12+A");
+
+    expect(await loadLocalWellSeries("brazil", "MISSING")).toEqual([]);
+    await expect(loadLocalWellSeries("brazil", "ERR")).rejects.toThrow(/500/);
   });
 });

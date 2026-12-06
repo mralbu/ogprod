@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFallbackLayers,
+  buildLocalGeoJsonLayers,
   buildOceanTerrainLayers,
   buildSatelliteLayer,
   buildSelectionFilter,
@@ -341,5 +342,21 @@ describe("buildSourceFocusPaint", () => {
       ["case", [">", ["coalesce", ["get", "latest_oil_bpd"], 0], 0], 0.9, 0.55],
       ["case", ["==", ["get", "source"], "norway"], 1, DIMMED_SOURCE_OPACITY_FACTOR],
     ]);
+  });
+});
+
+describe("buildLocalGeoJsonLayers", () => {
+  it("preserves all vector layer IDs and types while binding local GeoJSON sources", () => {
+    const vectorLayers = buildVectorLayers();
+    const localLayers = buildLocalGeoJsonLayers();
+    expect(localLayers.map((l) => l.id)).toEqual(vectorLayers.map((l) => l.id));
+    expect(localLayers.map((l) => l.type)).toEqual(vectorLayers.map((l) => l.type));
+    for (const layer of localLayers) {
+      expect("source-layer" in layer).toBe(false);
+    }
+    const fieldsFill = localLayers.find((l) => l.id === "fields-fill");
+    const wellsCircle = localLayers.find((l) => l.id === "wells-circle");
+    expect(fieldsFill && "source" in fieldsFill ? fieldsFill.source : null).toBe("local-fields");
+    expect(wellsCircle && "source" in wellsCircle ? wellsCircle.source : null).toBe("local-wells");
   });
 });
