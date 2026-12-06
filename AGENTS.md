@@ -9,13 +9,14 @@ Public oil & gas production data pipeline and geospatial store.
 - `just format`: format and auto-fix.
 - `just test -k NAME`: run selected tests.
 - `just run ARGS`: run the CLI.
+- `just build-web`: build the web explorer bundle into `src/ogprod/_web` for `ogprod serve` and wheels.
 
 Use `uv add PKG` / `uv add --dev PKG` to add dependencies; never edit `uv.lock` by hand.
 
 ## Conventions
 
 - Source in `src/ogprod/`, tests in `tests/`, Python 3.14+.
-- Keep logic in pure functions (`schema.py`, `units.py`, `geo.py`, `store.py`, `export_web.py`, and source parsers); `cli.py` only parses
+- Keep logic in pure functions (`schema.py`, `units.py`, `geo.py`, `naming.py`, `store.py`, `audit.py`, `export_web.py`, `serve.py`, and source parsers); `cli.py` only parses
   arguments and prints.
 - ruff enforces bandit's security rules and a McCabe complexity of at most 10 per function:
   split a function that exceeds it instead of adding `noqa` or raising the limit.

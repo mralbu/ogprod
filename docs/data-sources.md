@@ -4,7 +4,7 @@ Research survey and technical evaluation of public oil & gas production, injecti
 
 - **Layer 1 production (`store/production/`):** monthly calendar-day average rates in `float32` (`oil_prod`, `condensate_prod`, `ngl_prod`, `gas_prod`, `water_prod`, `water_inj`, `gas_inj`, `co2_inj`), wide Parquet keyed on `(source, entity_type, entity_id, field_id, facility_id, period)`.
 - **Layer 1 geospatial (`store/geo/`):** Hilbert-sorted GeoParquet 1.1 (`EPSG:4326`) across three tables: `fields` (polygons), `facilities` (points — platforms/FPSOs/installations), and `wells` (points).
-- **Distribution:** anonymous Hugging Face mirror (`mralbu/ogprod`), twice-monthly GitHub Actions refresh (ADR 0002), and Layer 2 static web explorer (`ogprod export-web`).
+- **Distribution:** anonymous Hugging Face mirror (`mralbu/ogprod`), twice-monthly GitHub Actions refresh (ADR 0002), local DuckDB-backed explorer (`ogprod serve`), and Layer 2 static web explorer (`ogprod export-web`).
 
 Restored from v1 history (`395cf68:docs/data-sources.md`) and expanded with live portal verification, geospatial inventory, CRS/unit quirks, and licensing checks.
 
@@ -77,6 +77,7 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 - **`guyana` (Ministry of Natural Resources — *PMP*):** Dec 2019–present per-FPSO oil + Stabroek block gas, produced water, and water/gas injection aggregated from live Google Sheets CSVs (`petroleum.gov.gy`); 7 Stabroek PPL Annex A field ring-fences and 5 FPSOs with nameplate oil capacities. Refreshed twice-monthly in CI.
 - **`italy` (MASE / UNMIG):** 2004–present concession-level crude oil, condensate, LPG, and natural gas (single CSV, CC BY 4.0; liquids converted from `kg` per ADR 0013); hydrocarbon & storage concession polygons, platforms & onshore plants, and productive wells. Refreshed twice-monthly in CI.
 - **`us-ak` (AOGCC / ADNR):** 1919–present well-level oil, gross gas, water, and water/gas injection plus field-level NGL via open Azure Blob Storage bulk ZIPs (State of Alaska Public Records); ADNR Unit & Participating Area polygons and AOGCC wells. Refreshed twice-monthly in CI.
+- **`denmark` (Danish Energy Agency / ENS):** 2018–present field-level Danish North Sea oil (incl. condensate), gas (`Nm³` at 0 °C → 15 °C `Sm³`), and produced water from monthly HTML (2018–2023) and PDF (2024+) reports; field delineations, offshore installations, and wells (`EPSG:23031` / `EPSG:4230` → `EPSG:4326`). Refreshed twice-monthly in CI.
 
 ---
 
@@ -116,9 +117,9 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
   - `geo/fields`: `UKCS petroleum field determinations (WGS84)` (Polygon/MultiPolygon).
   - `geo/facilities`: `UKCS offshore infrastructure surface points` (active + removed surface installations & subsea structures, updated semi-annually in April/October; prefer GeoJSON/FeatureServer over Shapefile due to 254-char attribute truncation).
   - `geo/wells`: NSTA wellbore surface points (WGS84) via Open Data Hub.
-- **Units & quirks:** Verify PPRS unit columns on live download (oil/water in `m³` / tonnes / `bpd`, gas in `kSm³` / `MMscf/d` depending on column). Some datasets are published in both WGS84 and ED50 — always pick the `(WGS84)` service.
-- **Scale & CI:** Compact (a few hundred UKCS fields, ~150k monthly rows — similar in scale to Norway Sodir). Ideal for twice-monthly GitHub Actions refresh.
-- **Licence:** **NSTA User Agreement** (replaced OGA User Licence in April 2026; verify redistribution terms for the Hugging Face mirror).
+- **Units & quirks:** Oil (`OILPRODM3`), condensate (`GCONDVOL`), produced water (`WATPRODVOL`), and injected water (`INJWATVOL`) are reported in `m³` (→ `bbl/d`); associated + dry gas (`AGASPROKSM` + `DGASPROKSM`) and injected gas (`GASINJVOL`) are reported in `kSm³` (→ `e3m3/d`). Some datasets are published in both WGS84 and ED50 — `uk.py` always queries the `(WGS84)` services.
+- **Scale & CI:** Compact (a few hundred UKCS fields, ~150k monthly rows — similar in scale to Norway Sodir). Refreshed twice-monthly in GitHub Actions.
+- **Licence:** **NSTA User Agreement** (replaced OGA User Licence in April 2026; non-commercial reuse with attribution).
 - **Links:**
   - [NSTA Production Data](https://www.nstauthority.co.uk/data-and-insights/data/themes/production/)
   - [NSTA Open Data Hub (PPRS search)](https://open-data-ukcs-transition.hub.arcgis.com/search?categories=%252Fcategories%252Fproduction%2C%252Fcategories%252Fproduction%252Fpprs)
@@ -153,7 +154,7 @@ Already implemented in `src/ogprod/sources/` and documented in [data-architectur
 - **Why high priority:** Adds both **onshore** (including historic Groningen) and **Dutch North Sea** production *and* injection, with **all three v2 geospatial layers** available via a standard OGC WFS and direct GeoJSON/Shapefile downloads.
 - **Production & injection:**
   - Monthly figures reported under Mining Decree (*Mbb* art. 111.1/112.1) since **January 1, 2003** (pre-2003 not in public domain), published within ~8 weeks of month-end via the NLOG Datacenter REST API (`https://www.nlog.nl/nlog-mapviewer-api/rest/prodfigures/well`).
-  - Covers gas produced & injected (`1000 Nm³` at 0 °C, 101.325 kPa — preserved without synthetic temperature rescaling vs 15 °C `Sm³` to match official NLOG totals), crude oil (`Sm³`), condensate (`Sm³`), produced water (`m³`), and injected water (`m³`), at **well grain** (~1,550 producing wells across all history; well below ADR 0011's 30k threshold, so `web_wells = True` and `search_all_wells = False`).
+  - Covers gas produced & injected (`1000 Nm³` at 0 °C, 101.325 kPa — converted to 15 °C `Sm³` via `* 288.15 / 273.15` to match Sodir/NSTA/ANP and disclosed via `methodology_note`), crude oil (`Sm³`), condensate (`Sm³`), produced water (`m³`), and injected water (`m³`), at **well grain** (~1,550 producing wells across all history; well below ADR 0011's 30k threshold, so `web_wells = True` and `search_all_wells = False`).
 - **Geospatial layers (all three via GDN GeoServices OGC WFS):**
   - OGC WFS endpoint: `https://www.gdngeoservices.nl/geoserver/nlog/ows` (`EPSG:23031` ED50 / UTM 31N, reprojected to `EPSG:4326` with geometry repair).
   - `geo/fields`: `nlog:gdw_ng_field_utm` (567 hydrocarbon fields; `area_km2` computed in `EPSG:23031` before reprojection).
@@ -369,7 +370,7 @@ The cross-cutting architectural conventions established across the 12 built conn
 
 1. **Sub-national slugs & country rollups ([ADR 0011](adr/0011-multi-country-scaling-and-overview.md)):** Multiple `source` slugs sharing a `country_code` (`us-gom`, `us-ak`) are rolled up per `source` in `country_monthly` and formatted with sub-national qualifiers (`US (GoM)`, `US (AK)`) in the Web Explorer dropdown switcher.
 2. **Partial-geo sources:** Sources without all three spatial layers omit unrepresented layers or keep `geometry = NULL` metadata rows (`validate_geo` permits `geometry = NULL`), e.g. `us-ak` ships `geo/fields` (ADNR Units/PAs) and `geo/wells` (AOGCC) while omitting `geo/facilities`, `argentina` ships `geo/fields` + `geo/wells`, and `guyana` ships `geo/fields` + `geo/facilities`.
-3. **Centralized CRS reprojection & repair (`geo.py`):** Non-WGS84 sources (**NAD 27** `EPSG:4267` for `us-gom`, **NAD 83** `EPSG:4269` / `EPSG:4267` for `us-ak`, **ED50 / UTM 31N** `EPSG:23031` for `netherlands`) pass `crs=...` to `geo.prepare_geo()`, which repairs invalid geometries (`make_valid()`), strips non-polygonal artifacts, and reprojects to `EPSG:4326`.
+3. **Centralized CRS reprojection & repair (`geo.py`):** Non-WGS84 sources (**NAD 27** `EPSG:4267` for `us-gom`, **NAD 83** `EPSG:4269` / `EPSG:4267` for `us-ak`, **ED50 / UTM 31N** `EPSG:23031` for `netherlands` and `denmark` fields/facilities, **ED50** `EPSG:4230` for `denmark` wells) pass `crs=...` to `geo.prepare_geo()`, which repairs invalid geometries (`make_valid()`), strips non-polygonal artifacts, and reprojects to `EPSG:4326`.
 4. **Mass-to-volume and reference-condition policies:**
    - **Gas reference conditions:** `netherlands` and `denmark` convert `Nm³` (0 °C) to 15 °C `Sm³` (`* 288.15 / 273.15`) and disclose it via `Source.methodology_note`.
    - **Mass-reported crude:** `italy` converts `kg` using standard Energy Institute / BP & IEA factors ([ADR 0013](adr/0013-mass-to-barrel-conversion.md)) disclosed via `Source.methodology_note`.

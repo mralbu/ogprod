@@ -6,7 +6,7 @@ Context, Decision, Consequences.
 
 | ADR | Decision |
 | --- | --- |
-| [0002](0002-brazil-not-refreshed-in-ci.md) | Brazil is not refreshed on GitHub Actions |
+| [0002](0002-brazil-not-refreshed-in-ci.md) | Brazil and Argentina are not refreshed on GitHub Actions |
 | [0003](0003-descriptive-user-agent.md) | Send a descriptive User-Agent to every portal |
 | [0004](0004-duplicate-production-keys.md) | Duplicate production keys: reject by default, merge per source |
 | [0005](0005-anp-name-reconciliation.md) | Reconcile ANP facility and field names against LPO and WFS |

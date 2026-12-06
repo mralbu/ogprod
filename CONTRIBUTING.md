@@ -30,9 +30,10 @@ just skill-install       # install SKILL.md into ~/.claude/skills
 
 # Website
 just dev                 # serve the web explorer locally with Vite
+just build-web           # build the web explorer into src/ogprod/_web for `ogprod serve` and wheels
 
 # Release
-just build               # wheel and sdist in dist/
+just build               # run build-web, then build wheel and sdist in dist/
 just smoke               # install the built wheel in a clean environment and verify it
 just api-check           # public API changes since the last release (griffe)
 just release BUMP        # bump the version, check, commit and tag
@@ -71,11 +72,14 @@ directory and installs the fish completions into `~/.config/fish/completions`.
 
 | Path | Contents |
 |---|---|
-| `src/ogprod/{schema,units,geo,store,mirror,audit,export_web,llms_txt}.py` | Core schemas, conversions, GeoParquet store, mirror sync, audit, and Layer-2 web export |
+| `src/ogprod/{schema,units,geo,naming,store,mirror,audit,export_web,llms_txt,serve}.py` | Core schemas, conversions, GeoParquet store, display-name normalization, mirror sync, audit, Layer-2 web export, and local explorer server |
+| `src/ogprod/_web/` | Compiled web explorer bundle built by `just build-web` (gitignored; shipped in wheels for `ogprod serve`) |
 | `src/ogprod/sources/` | Registered country/regulator connectors (`base.py` + per-source modules) |
 | `src/ogprod/cli.py` | Commands (click), including `completion` and `skill` |
 | `src/ogprod/SKILL.md` | Agent skill printed by `ogprod skill`; keep it in sync with the CLI |
-| `site/` | Static web explorer (React, Vite, MapLibre GL JS, ECharts, lazy DuckDB-WASM) |
+| `scripts/` | CI refresh (`ci_refresh.py`) and Hugging Face mirror publishing (`publish_mirror.py`) |
+| `site/` | Web explorer (React, Vite, MapLibre GL JS, ECharts, lazy DuckDB-WASM; served statically or via `ogprod serve`) |
+| `docs/` | Architecture spec, global data-source survey, and ADRs (`docs/adr/`) |
 | `tests/` | pytest tests, with Hypothesis for property-based tests |
 
 ## The agent skill

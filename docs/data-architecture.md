@@ -1,6 +1,6 @@
 # ogprod v2 — Data & Storage Architecture
 
-This document specifies how `ogprod` downloads, normalizes, stores, and exports public oil & gas production, injection, and geospatial data for both local analytics (Python / DuckDB / QGIS) and a static web visualization app (MapLibre GL JS + DuckDB-WASM + PMTiles).
+This document specifies how `ogprod` downloads, normalizes, stores, and exports public oil & gas production, injection, and geospatial data for local analytics (Python / DuckDB / QGIS), the standalone local explorer (`ogprod serve`), and the static web explorer (`ogprod export-web` + MapLibre GL JS + DuckDB-WASM + PMTiles).
 
 Priority order of built-in sources:
 1. **Brazil — ANP** (1941–present well-level production & injection, fields, wells, platforms/FPSOs)
@@ -34,6 +34,8 @@ Regulator Portals (CSV / WFS / GeoJSON — requesting only needed columns where 
 │   geo/fields/<src>.parquet                         (GeoParquet 1.1)     │
 │   geo/facilities/<src>.parquet                     (GeoParquet 1.1)     │
 └─────────────────────────────────────────────────────────────────────────┘
+        │
+        ├──► `ogprod serve` (live local DuckDB-backed HTTP explorer over Layer 1; optional `--tiles`)
         │
         ▼  `ogprod export-web` (read-only derived extracts for static hosting)
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -94,6 +96,7 @@ Design rules:
 - **`NULL` vs `0.0`:** `NULL` means unreported; `0.0` means reported zero.
 - **No double-counted rollups in Layer 1:** Well-level sources (Brazil/ANP) store well rows carrying `field_id` and `facility_id`; field- and platform-level rates sum cleanly in SQL or Layer 2 `rollups/`. Field-level-only sources (Norway/Sodir) store `entity_type = "field"`.
 - **Upsert semantics:** Regulators restate prior months. Writing a batch replaces stored rows matching `(source, entity_type, entity_id, field_id, facility_id, period)` within each affected `(source, year)` partition, sorted by `(entity_type, entity_id, period)` and written atomically via temp file + `Path.replace`.
+- **Display-name normalization:** `schema.validate_production()` and `geo.prepare_geo()` normalize uniform-case display names (`field_name`, `facility_name`, `operator`, and field-grain `entity_name`) via `ogprod.naming` while leaving join keys, regulator codes, `well_name`, `basin`, and `region` untouched (see [ADR 0014](adr/0014-display-name-normalization.md)).
 
 ---
 
@@ -176,7 +179,7 @@ ANP's [**Fase de Desenvolvimento e Produção**](https://www.gov.br/anp/pt-br/ce
 ### 3.6 Priority 6 — Netherlands (NLOG / TNO)
 
 - **Production & injection (`nlog.nl/nlog-mapviewer-api/rest/prodfigures/well`, 2003–present, onshore + Dutch North Sea):**
-  - Well-level monthly volumes (`entity_type = "well"`, `web_wells = True` per [ADR 0011](adr/0011-multi-country-scaling-and-overview.md) — ~1,550 producing wells across all history, well below the 30k threshold): crude oil (`Sm³` → `bbl/d`), condensate (`Sm³` → `bbl/d`), produced water (`m³` → `bbl/d`), injected water (`m³` → `bbl/d`), and natural gas produced & injected (`1000 Nm³` at 0 °C → `e3m3/d`, preserved without synthetic temperature rescaling to match official NLOG reports).
+  - Well-level monthly volumes (`entity_type = "well"`, `web_wells = True` per [ADR 0011](adr/0011-multi-country-scaling-and-overview.md) — ~1,550 producing wells across all history, well below the 30k threshold): crude oil (`Sm³` → `bbl/d`), condensate (`Sm³` → `bbl/d`), produced water (`m³` → `bbl/d`), injected water (`m³` → `bbl/d`), and natural gas produced & injected (`1000 Nm³` at 0 °C → 15 °C `Sm³` via `* 288.15 / 273.15` → `e3m3/d`, matching the 15 °C standard conditions used by Sodir/NSTA/ANP and disclosed via `methodology_note`).
   - Historical years are fetched in 5-year chunks (`2003–2007`, …) per onshore (`location="L"`) / offshore (`location="S"`), with individual yearly bundles for the last two years so incremental `--recent` refreshes only re-fetch recent data.
 - **Geo (`gdngeoservices.nl/geoserver/nlog/ows` OGC WFS, `EPSG:23031` ED50 / UTM 31N → `EPSG:4326`):**
   - `geo/fields`: `nlog:gdw_ng_field_utm` (567 hydrocarbon fields; `area_km2` computed in `EPSG:23031`, invalid polygons repaired with `make_valid()`, 100% join to `production.field_id`).
@@ -252,3 +255,10 @@ Built by `ogprod export-web` from Layer 1 for static hosting (GitHub Pages / Clo
 3. `rollups/{country,basin,field,facility}_monthly.parquet` — pre-aggregated monthly rates (including FPSO `oil_utilization = actual / oil_capacity_bpd`); `basin_monthly` falls back from `production.basin` to `fields.basin`, `production.region`, and `fields.region` (see [ADR 0010](adr/0010-basin-and-region-enrichment.md)).
 4. `rollups/{country,basin}_monthly.json`, `rollups/{fields,facilities}_summary.json`, and lazy per-source shards `rollups/{field,facility}_monthly/<source>.json` — instant JSON boot bundle and on-demand entity charts.
 5. `search/index.json` — lazy-loaded global search index for fields, facilities, and producing wells (with `fy`/`ly` year bounds so lazy DuckDB-WASM queries prune directly to Layer-1 Hugging Face `year=<yyyy>/data.parquet` partitions).
+
+### Local Explorer (`ogprod serve`)
+
+For local exploration without running `ogprod export-web` or hosting static files, `ogprod serve` (`src/ogprod/serve.py`) serves the compiled frontend (`src/ogprod/_web/` in built wheels or after `just build-web`, falling back to `site/dist/` or `--site-dir`) backed directly by DuckDB queries over the local Layer-1 store:
+
+- Computes and caches `/data/meta.json`, `/data/llms.txt` (also `/llms.txt`), `/data/rollups/{country,basin}_monthly.json`, `/data/rollups/{fields,facilities}_summary.json`, per-source `/data/rollups/{field,facility}_monthly/<source>.json` shards, `/data/search/index.json`, and `/data/well.json?source=...&id=...` directly from `<data-dir>/store/`, invalidating automatically whenever files in `store/` change on disk.
+- Serves `/data/geo/fields.geojson` and `/data/geo/wells.geojson` by default so `tippecanoe` is not required; pass `--tiles` to build and serve `/data/tiles/ogprod.pmtiles` (with HTTP byte-range support) into a temporary directory on startup.
