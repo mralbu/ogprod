@@ -15,6 +15,7 @@ htmlcov/
 site/node_modules/
 site/dist/
 site/public/data/
+src/ogprod/_web/
 *.tsbuildinfo
 
 

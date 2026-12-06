@@ -93,19 +93,28 @@ skill-install dir="":
 dev:
     npm --prefix site run dev
 
+# Build the web explorer bundle into src/ogprod/_web for standalone `ogprod serve` and wheel packaging
+[group('site')]
+build-web:
+    VITE_BASE_PATH=/ npm --prefix site run build
+    rm -rf src/ogprod/_web
+    cp -R site/dist src/ogprod/_web
+    rm -rf src/ogprod/_web/data src/ogprod/_web/llms.txt
+
 # --- Release ---
 
 # Build wheel and sdist into dist/ (ignoring [tool.uv.sources])
 [group('release')]
-build:
+build: build-web
     rm -rf dist
     uv build --no-sources
 
 # Install the built wheel in an isolated env and verify import and CLI (after just build)
 [group('release')]
 smoke:
-    uv run --isolated --no-project --with dist/*.whl python -c "import ogprod; print(ogprod.__version__)"
+    uv run --isolated --no-project --with dist/*.whl python -c "import ogprod; from importlib.resources import files; assert files('ogprod').joinpath('_web/index.html').is_file(); print(ogprod.__version__)"
     uv run --isolated --no-project --with dist/*.whl ogprod --version
+    uv run --isolated --no-project --with dist/*.whl ogprod serve --help >/dev/null
 
 # Check public API breaking changes against the last release tag with griffe
 [group('release')]
@@ -167,5 +176,5 @@ upgrade:
 # Remove caches, coverage files, and build artifacts (keeps .venv)
 [group('maintenance')]
 clean:
-    rm -rf dist build .pytest_cache .ruff_cache .coverage htmlcov
+    rm -rf dist build src/ogprod/_web .pytest_cache .ruff_cache .coverage htmlcov
     find . -path ./.venv -prune -o -type d -name __pycache__ -exec rm -rf {} +

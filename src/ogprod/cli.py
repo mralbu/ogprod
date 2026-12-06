@@ -313,6 +313,80 @@ def export_web_cmd(
     )
 
 
+@cli.command("serve")
+@click.option(
+    "--data-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Override the ogprod data directory (default: $OGPROD_DATA or XDG data dir).",
+)
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    show_default=True,
+    help="Interface to bind the local HTTP server to.",
+)
+@click.option(
+    "--port",
+    type=click.IntRange(min=0, max=65535),
+    default=8080,
+    show_default=True,
+    help="Port to listen on (0 selects an available ephemeral port).",
+)
+@click.option(
+    "--site-dir",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
+    help="Override the built web explorer asset directory (default: bundled or site/dist).",
+)
+@click.option(
+    "--tiles",
+    "with_tiles",
+    is_flag=True,
+    help="Build and serve vector tiles via tippecanoe (requires tippecanoe on PATH).",
+)
+@click.option(
+    "--open",
+    "open_browser",
+    is_flag=True,
+    help="Open the explorer URL in the default web browser on startup.",
+)
+@click.option("--quiet", is_flag=True, help="Suppress per-request HTTP access logs.")
+def serve_cmd(
+    data_dir: Path | None,
+    host: str,
+    port: int,
+    site_dir: Path | None,
+    with_tiles: bool,
+    open_browser: bool,
+    quiet: bool,
+) -> None:
+    """Serve the web explorer locally backed directly by DuckDB on the local store."""
+    from ogprod.serve import serve_local
+
+    db = Store(data_dir)
+    if db.coverage().empty:
+        click.echo(
+            f"Warning: store at {db.root} is empty; run 'ogprod ingest <source>' to populate it.",
+            err=True,
+        )
+
+    def _announce(url: str) -> None:
+        click.echo(f"Serving ogprod explorer at {url} (store: {db.root}; Ctrl+C to stop)")
+
+    with _handle_cli_errors():
+        serve_local(
+            data_dir=db.root,
+            host=host,
+            port=port,
+            site_dir=site_dir,
+            with_tiles=with_tiles,
+            open_browser=open_browser,
+            quiet=quiet,
+            on_ready=_announce,
+        )
+
+
 @cli.command()
 @click.argument("shell", type=click.Choice(SHELLS))
 def completion(shell: str) -> None:

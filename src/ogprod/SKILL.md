@@ -24,6 +24,7 @@ or inside the project as `uv run ogprod`). `ogprod --help` and
 | `audit [OPTIONS]` | Audit stored Parquet and GeoParquet tables for continuity, zero-hydrocarbon months, staleness, join coverage, and geo hygiene. Supports `--source`, `--stale-months`, `--strict`, `--json`, `--data-dir` |
 | `sql QUERY [--data-dir DIR]` | Run a DuckDB SQL query over `production`, `fields`, `facilities`, and `wells` |
 | `export-web [OPTIONS]` | Export Layer-2 static web visualization artifacts (`meta.json`, `llms.txt`, `rollups/`, `search/index.json`, `tiles/ogprod.pmtiles`). Supports `--data-dir`, `--out-dir`, `--sync-mirror`, `--mirror`, `--revision`, `--skip-tiles`, `--site-url` |
+| `serve [OPTIONS]` | Serve the web explorer locally backed directly by DuckDB on the local store. Supports `--data-dir`, `--host`, `--port`, `--site-dir`, `--tiles`, `--open`, `--quiet` |
 | `completion SHELL` | Print the completion script for bash, zsh or fish |
 | `skill [--install] [--skills-dir DIR]` | Print this file, or install it as an agent skill |
 
@@ -52,5 +53,6 @@ ogprod ingest denmark --year 2025 --year 2026 --origin publisher --data-dir ./da
 ogprod coverage --data-dir ./data
 ogprod audit --data-dir ./data
 ogprod export-web --data-dir ./data --out-dir ./site/public/data
+ogprod serve --data-dir ./data --open
 ogprod sql "SELECT source, field_name, round(sum(oil_prod), 0) AS oil_bpd FROM production WHERE period = '2025-01-01' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 10" --data-dir ./data
 ```
