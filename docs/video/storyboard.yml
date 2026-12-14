@@ -1,0 +1,92 @@
+# Intro video for https://mralbu.github.io/ogprod/
+# Record with `just demo-video` (writes ogprod-intro.webm and .mp4 here, both gitignored).
+output: ogprod-intro.webm
+url: https://mralbu.github.io/ogprod/
+viewport:
+  width: 1600
+  height: 900
+cursor: true
+wait_for: 'button:has-text("Top Fields")'
+wait: 4
+# MapLibre's instance lives in a React ref; find it through the fiber tree so scenes can fly the camera.
+javascript: |
+  window.__findMap = () => {
+    const el = document.querySelector('.maplibregl-map');
+    let f = el && el[Object.keys(el).find(k => k.startsWith('__reactFiber'))];
+    while (f) {
+      let h = f.memoizedState;
+      while (h && typeof h === 'object' && 'next' in h) {
+        const v = h.memoizedState;
+        if (v && v.current && typeof v.current.flyTo === 'function') return v.current;
+        h = h.next;
+      }
+      f = f.return;
+    }
+  };
+  window.__fly = (center, zoom, duration) => window.__findMap().flyTo({center, zoom, duration, essential: true});
+scenes:
+- name: Overview
+  do:
+  - pause: 2.5
+
+- name: Top Fields
+  do:
+  - scroll: {to: 'button:has-text("Top Fields")', duration: 1}
+  - click: 'button:has-text("Top Fields")'
+  - pause: 2.5
+
+- name: FPSOs & Platforms
+  do:
+  - click: 'button:has-text("FPSOs & Platforms")'
+  - pause: 2.5
+
+- name: Basins & Areas
+  do:
+  - click: 'button:has-text("Basins & Areas")'
+  - pause: 2.5
+
+- name: Search Buzios
+  do:
+  - click: 'input[role=combobox]'
+  - type: {into: 'input[role=combobox]', text: "Buzios", delay_ms: 120}
+  - wait_for: '#global-search-option-0'
+  - pause: 1.5
+  - click: '#global-search-option-0'
+  - pause: 5
+
+- name: Johan Sverdrup
+  do:
+  - click: 'input[role=combobox]'
+  - fill: {into: 'input[role=combobox]', text: ""}
+  - type: {into: 'input[role=combobox]', text: "Johan Sverdrup", delay_ms: 90}
+  - wait_for: '#global-search-option-0'
+  - pause: 1.5
+  - click: '#global-search-option-0'
+  - pause: 5
+
+- name: Argentina, Neuquén
+  do:
+  - click: 'input[role=combobox]'
+  - fill: {into: 'input[role=combobox]', text: ""}
+  - type: {into: 'input[role=combobox]', text: "Argentina", delay_ms: 90}
+  - wait_for: '#global-search-option-0'
+  - pause: 1
+  - click: '#global-search-option-0'
+  - pause: 4
+  - js: "__fly([-68.65, -38.6], 8.3, 5000)"
+  - pause: 6
+  - click: 'button[aria-label="Satellite basemap"]'
+  - pause: 4
+
+- name: Mexico, Poza Rica
+  do:
+  - click: 'button[aria-label="Light basemap"]'
+  - click: 'input[role=combobox]'
+  - fill: {into: 'input[role=combobox]', text: ""}
+  - type: {into: 'input[role=combobox]', text: "Mexico", delay_ms: 90}
+  - wait_for: '#global-search-option-0'
+  - pause: 1
+  - click: '#global-search-option-0'
+  - pause: 4
+  - js: "__fly([-97.55, 20.9], 8.6, 5000)"
+  - pause: 7

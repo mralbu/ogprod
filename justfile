@@ -101,6 +101,16 @@ build-web:
     cp -R site/dist src/ogprod/_web
     rm -rf src/ogprod/_web/data src/ogprod/_web/llms.txt
 
+# Record the explorer intro video from docs/video/storyboard.yml (needs ffmpeg; the Nix shell provides both)
+[group('site')]
+demo-video *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # In the Nix shell, use its shot-scraper: its Playwright matches PLAYWRIGHT_BROWSERS_PATH.
+    if [[ -n ${PLAYWRIGHT_BROWSERS_PATH:-} ]]; then run=(shot-scraper); else run=(uvx shot-scraper); fi
+    cd docs/video
+    "${run[@]}" video storyboard.yml --mp4 {{ args }}
+
 # --- Release ---
 
 # Build wheel and sdist into dist/ (ignoring [tool.uv.sources])

@@ -10,6 +10,7 @@ Public oil & gas production data pipeline and geospatial store.
 - `just test -k NAME`: run selected tests.
 - `just run ARGS`: run the CLI.
 - `just build-web`: build the web explorer bundle into `src/ogprod/_web` for `ogprod serve` and wheels.
+- `just demo-video`: record the explorer intro video from `docs/video/storyboard.yml`.
 
 Use `uv add PKG` / `uv add --dev PKG` to add dependencies; never edit `uv.lock` by hand.
 

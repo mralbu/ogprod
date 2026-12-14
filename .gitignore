@@ -19,3 +19,7 @@ src/ogprod/_web/
 *.tsbuildinfo
 
 
+
+# Recorded by `just demo-video`
+docs/video/*.webm
+docs/video/*.mp4
