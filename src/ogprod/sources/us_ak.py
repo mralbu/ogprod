@@ -78,7 +78,7 @@ _POST2000_MEMBER_ZIPS: tuple[str, ...] = (
 _ADNR_ARCGIS_BASE = "https://services1.arcgis.com/7HDiw78fcUiM2BWn/arcgis/rest/services"
 _UNITS_GEOJSON_URL = (
     f"{_ADNR_ARCGIS_BASE}/Unit_Boundary_Current_/FeatureServer/0/query"
-    "?where=1%3D1&outFields=UnitCode,UnitName,Status,ISProducing,Operator,Region"
+    "?where=1%3D1&outFields=UnitCode,UnitName,Status,IsProducing,UnitOperator,Region"
     "&orderByFields=OBJECTID+ASC&outSR=4326&f=geojson"
 )
 _PA_GEOJSON_URL = (
@@ -756,7 +756,12 @@ def _build_units_fields(units_path: Path) -> gpd.GeoDataFrame:
     sub["field_code"] = _clean_text_col(sub["UnitCode"]) if "UnitCode" in sub.columns else pd.NA
     sub["field_name"] = sub["field_id"].map(_format_field_name)
     sub["basin"] = sub["Region"].map(_normalize_basin) if "Region" in sub.columns else pd.NA
-    sub["operator"] = _clean_text_col(sub["Operator"]) if "Operator" in sub.columns else pd.NA
+    op_col = (
+        "UnitOperator"
+        if "UnitOperator" in sub.columns
+        else ("Operator" if "Operator" in sub.columns else None)
+    )
+    sub["operator"] = _clean_text_col(sub[op_col]) if op_col is not None else pd.NA
     sub["status"] = _clean_text_col(sub["Status"]) if "Status" in sub.columns else pd.NA
     cols = ["field_id", "field_code", "field_name", "basin", "operator", "status", "geometry"]
     return _dissolve_polygon_rows(gpd.GeoDataFrame(sub[cols], geometry="geometry", crs=sub.crs))

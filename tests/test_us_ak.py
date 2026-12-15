@@ -435,14 +435,14 @@ def _sample_wells_xlsx() -> bytes:
     return _make_xlsx_bytes(headers, rows)
 
 
-def _sample_units_geojson() -> str:
+def _sample_units_geojson(*, operator_col: str = "UnitOperator") -> str:
     gdf = gpd.GeoDataFrame(
         {
             "UnitCode": ["PB", "PT", "DI"],
             "UnitName": ["Prudhoe Bay", "Point Thomson", "Duck Island"],
             "Status": ["Active", "Active", "Active"],
-            "ISProducing": ["y", "y", "y"],
-            "Operator": ["Hilcorp North Slope, LLC", "Hilcorp Alaska LLC", "Hilcorp Alaska LLC"],
+            "IsProducing": ["y", "y", "y"],
+            operator_col: ["Hilcorp North Slope, LLC", "Hilcorp Alaska LLC", "Hilcorp Alaska LLC"],
             "Region": ["NS", "NS", "NS"],
         },
         geometry=[
@@ -734,9 +734,11 @@ def test_parse_fields_reconciles_units_pas_and_well_metadata(tmp_path: Path) -> 
     # Units reconciled: PRUDHOE BAY, PT THOMSON, ENDICOTT (from Duck Island)
     assert {"PRUDHOE BAY", "PT THOMSON", "ENDICOTT"}.issubset(set(by_id.index))
     assert by_id.loc["PT THOMSON", "field_name"] == "Point Thomson"
+    assert by_id.loc["PT THOMSON", "operator"] == "Hilcorp Alaska LLC"
     assert by_id.loc["ENDICOTT", "field_name"] == "Endicott"
     assert float(by_id.loc["PRUDHOE BAY", "area_km2"]) > 0.0
     assert by_id.loc["PRUDHOE BAY", "environment"] == "onshore"
+    assert by_id.loc["PRUDHOE BAY", "operator"] == "Hilcorp North Slope, LLC"
 
     # PAs dissolved: MCARTHUR RIVER (2 PAs merged) and BIRCH HILL; Prudhoe Bay PA not duplicated
     assert "MCARTHUR RIVER" in by_id.index
@@ -748,6 +750,17 @@ def test_parse_fields_reconciles_units_pas_and_well_metadata(tmp_path: Path) -> 
     assert "KATALLA" in by_id.index
     assert by_id.loc["KATALLA", "basin"] == "Gulf of Alaska"
     assert by_id.loc["KATALLA"].geometry is None
+
+
+def test_parse_fields_accepts_legacy_operator_column(tmp_path: Path) -> None:
+    units_path = tmp_path / "adnr_units.geojson"
+    units_path.write_text(_sample_units_geojson(operator_col="Operator"), encoding="utf-8")
+
+    gdf = us_ak.parse_fields([units_path])
+    by_id = gdf.set_index("field_id")
+    assert by_id.loc["PRUDHOE BAY", "operator"] == "Hilcorp North Slope, LLC"
+    assert "UnitOperator" in us_ak._UNITS_GEOJSON_URL
+    assert "IsProducing" in us_ak._UNITS_GEOJSON_URL
 
 
 def test_facilities_not_implemented(tmp_path: Path) -> None:
