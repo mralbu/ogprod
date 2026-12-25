@@ -323,7 +323,7 @@ class Norway(base.Source):
         def rate(col: str, scale: pd.Series) -> pd.Series | None:
             if col not in frame.columns:
                 return None
-            return pd.to_numeric(frame[col], errors="coerce") * scale
+            return base.coerce_rates(frame[col], f"norway {col}") * scale
 
         rates = {
             k: v

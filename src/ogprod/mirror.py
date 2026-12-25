@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx2
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -644,7 +645,7 @@ def _check_production_entry(
     if new_entry.get("rows", 0) <= 0 or new_entry.get("bytes", 0) <= 0:
         issues.append(f"{source}/{year_key}: empty production partition")
         return issues
-    if _entry_unchanged(old_entry, new_entry):
+    if entry_unchanged(old_entry, new_entry):
         return issues
     issues.extend(_check_intrinsic_partition_health(source, year_key, new_entry, old_entry))
     if old_entry is None:
@@ -689,7 +690,7 @@ def _check_geo_entry(
 ) -> list[str]:
     if new_entry.get("rows", 0) <= 0 or new_entry.get("bytes", 0) <= 0:
         return [f"{source}/geo/{kind}: empty geo file"]
-    if old_entry is None or _entry_unchanged(old_entry, new_entry):
+    if old_entry is None or entry_unchanged(old_entry, new_entry):
         return []
     old_rows = int(old_entry.get("rows", 0))
     new_rows = int(new_entry["rows"])
@@ -732,7 +733,60 @@ def check_sanity_gate(
     return issues
 
 
-def _entry_unchanged(old_entry: Any, new_entry: dict[str, Any]) -> bool:
+def _monthly_totals(table: pa.Table) -> pd.DataFrame:
+    columns = [c for c in schema.RATE_COLUMNS if c in table.column_names]
+    frame = table.select(["period", *columns]).to_pandas()
+    frame["period"] = pd.to_datetime(frame["period"])
+    return frame.astype(dict.fromkeys(columns, "float64")).groupby("period").sum()
+
+
+def _describe_months(label: str, change: str, old: pd.Series, new: pd.Series) -> str:
+    ratio = (new / old).where(new > old, old / new.clip(lower=1e-9))
+    worst = ratio.idxmax()
+    return (
+        f"{label}: {len(old)} published month(s) {change} "
+        f"(worst {worst:%Y-%m}: {old[worst]:.1f} -> {new[worst]:.1f})"
+    )
+
+
+def check_monthly_restatements(
+    label: str,
+    published: pa.Table,
+    candidate: pa.Table,
+    *,
+    max_drop: float = 0.15,
+    max_rise: float = 2.0,
+    min_month_share: float = 0.05,
+) -> list[str]:
+    """Compare each already published month of a partition with its replacement.
+
+    Months only the candidate has are ordinary growth and never offset a change in a
+    published month. Months below ``min_month_share`` of the published peak are ignored.
+    """
+    before, after = _monthly_totals(published), _monthly_totals(candidate)
+    issues: list[str] = []
+    gone = before.index.difference(after.index)
+    if len(gone) > 0:
+        months = ", ".join(f"{m:%Y-%m}" for m in gone)
+        issues.append(f"{label}: published month(s) disappeared: {months}")
+    common = before.index.intersection(after.index)
+    # Regulators often publish the newest month incomplete, so it may legitimately rise.
+    settled = common != before.index.max()
+    for col in before.columns.intersection(after.columns):
+        old, new = before.loc[common, col], after.loc[common, col]
+        material = (old > 0.0) & (np.maximum(old, new) >= before[col].max() * min_month_share)
+        fell = material & (new < old * (1.0 - max_drop))
+        rose = material & settled & (new > old * max_rise)
+        if fell.any():
+            change = f"dropped more than {max_drop:.0%}"
+            issues.append(_describe_months(f"{label} {col}", change, old[fell], new[fell]))
+        if rose.any():
+            change = f"rose above {max_rise:g}x"
+            issues.append(_describe_months(f"{label} {col}", change, old[rose], new[rose]))
+    return issues
+
+
+def entry_unchanged(old_entry: Any, new_entry: dict[str, Any]) -> bool:
     return (
         isinstance(old_entry, dict)
         and old_entry.get("sha256") == new_entry.get("sha256")
@@ -751,7 +805,7 @@ def _merge_entry_map(
         key_s = str(key)
         merged_entry = copy.deepcopy(entry)
         old_entry = None if reset else target_map.get(key_s)
-        if _entry_unchanged(old_entry, merged_entry):
+        if entry_unchanged(old_entry, merged_entry):
             if old_entry and "updated_at" in old_entry:
                 merged_entry["updated_at"] = old_entry["updated_at"]
         else:

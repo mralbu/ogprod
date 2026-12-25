@@ -320,10 +320,14 @@ def _combine_gas_rates(
 ) -> pd.Series | None:
     """Combine associated (``AGASPROKSM``) and dry (``DGASPROKSM``) gas (``ksm3`` -> ``e3m3/d``)."""
     agas = (
-        pd.to_numeric(frame[cols["agasproksm"]], errors="coerce") if "agasproksm" in cols else None
+        base.coerce_rates(frame[cols["agasproksm"]], "uk agasproksm")
+        if "agasproksm" in cols
+        else None
     )
     dgas = (
-        pd.to_numeric(frame[cols["dgasproksm"]], errors="coerce") if "dgasproksm" in cols else None
+        base.coerce_rates(frame[cols["dgasproksm"]], "uk dgasproksm")
+        if "dgasproksm" in cols
+        else None
     )
     if agas is None and dgas is None:
         return None
@@ -346,7 +350,7 @@ def _extract_pprs_rates(
     def scaled(col_key: str, factor: pd.Series) -> pd.Series | None:
         if col_key not in cols:
             return None
-        return pd.to_numeric(frame[cols[col_key]], errors="coerce") * factor
+        return base.coerce_rates(frame[cols[col_key]], f"uk {col_key}") * factor
 
     # Use INJWATVOL directly (NSTA's official injected-water volume); REINJWATVO is a
     # produced-water reinjection sub-metric reported as a subset of INJWATVOL by many

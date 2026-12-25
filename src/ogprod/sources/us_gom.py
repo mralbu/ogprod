@@ -302,9 +302,15 @@ def _parse_ogora_production(raw: base.RawFile) -> pa.Table:
     ):
         df[col] = df[col].str.strip()
 
-    oil_bbl = pd.to_numeric(df["MON_O_PROD_VOL"].str.strip(), errors="coerce").fillna(0.0)
-    gas_mcf = pd.to_numeric(df["MON_G_PROD_VOL"].str.strip(), errors="coerce").fillna(0.0)
-    water_bbl = pd.to_numeric(df["MON_WTR_PROD_VOL"].str.strip(), errors="coerce").fillna(0.0)
+    oil_bbl = base.coerce_rates(df["MON_O_PROD_VOL"].str.strip(), "us-gom MON_O_PROD_VOL").fillna(
+        0.0
+    )
+    gas_mcf = base.coerce_rates(df["MON_G_PROD_VOL"].str.strip(), "us-gom MON_G_PROD_VOL").fillna(
+        0.0
+    )
+    water_bbl = base.coerce_rates(
+        df["MON_WTR_PROD_VOL"].str.strip(), "us-gom MON_WTR_PROD_VOL"
+    ).fillna(0.0)
 
     non_zero = (oil_bbl != 0) | (gas_mcf != 0) | (water_bbl != 0)
     if not non_zero.any():

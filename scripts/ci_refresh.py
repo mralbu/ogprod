@@ -3,6 +3,8 @@
 Fetches each requested source live from its regulator portal (``origin="publisher"``).
 If one regulator portal fails, healthy sources are still published to the Hugging Face
 v2 mirror before the script exits non-zero so GitHub Actions alerts the maintainer.
+A failed geospatial layer (reported as ``<source>/geo/<kind>``) is held back on its own:
+the source's production is still published and the mirror keeps its last good layer.
 """
 
 from __future__ import annotations
@@ -89,6 +91,23 @@ def _validate_prune_legacy(selected_sources: list[str], *, recent: bool) -> None
         )
 
 
+def _record_gate_failures(
+    err: publish_mirror.SanityGateError, succeeded: list[str], failed: dict[str, str]
+) -> None:
+    """Hold back what failed; always removes something so the publish loop terminates."""
+    bad = [s for s in err.failed_sources if s in succeeded]
+    bad_geo = [
+        key for key in err.failed_geo if key not in failed and key.split("/", 1)[0] in succeeded
+    ]
+    if not bad and not bad_geo:
+        bad = list(succeeded)
+    for src in bad:
+        succeeded.remove(src)
+    for key in (*bad, *bad_geo):
+        failed[key] = f"{type(err).__name__}: {err}"
+        print(f"[error] {key} failed sanity gate: {err}", file=sys.stderr)
+
+
 def _publish_with_sanity_isolation(
     publisher: Any,
     *,
@@ -124,21 +143,29 @@ def _publish_with_sanity_isolation(
             }
             if force_sources:
                 kwargs["force_sources"] = list(force_sources)
+            if skip_geo := sorted(key for key in failed if "/geo/" in key):
+                kwargs["skip_geo"] = skip_geo
             return publisher(**kwargs)
         except publish_mirror.SanityGateError as err:
-            bad = [s for s in err.failed_sources if s in succeeded]
-            if not bad:
-                bad = list(succeeded)
-            for src in bad:
-                succeeded.remove(src)
-                failed[src] = f"{type(err).__name__}: {err}"
-                print(f"[error] {src} failed sanity gate: {err}", file=sys.stderr)
+            _record_gate_failures(err, succeeded, failed)
     _emit_output("changed", "false")
     return None
 
 
 def _state_path(data_dir: str | Path, state_file: Path | None) -> Path:
     return state_file if state_file is not None else Path(data_dir) / _DEFAULT_STATE_FILENAME
+
+
+def _ingest_one(
+    db: store.Store, source: str, *, recent: bool, geo_layers: bool
+) -> tuple[store.IngestSummary, dict[str, str]]:
+    try:
+        summary = db.ingest(
+            source, origin="publisher", refresh=True, geo_layers=geo_layers, recent=recent
+        )
+    except store.GeoIngestError as err:
+        return err.summary, err.errors
+    return summary, {}
 
 
 def ingest_sources(
@@ -160,13 +187,10 @@ def ingest_sources(
 
     for src in selected_sources:
         try:
-            summary = target_db.ingest(
-                src,
-                origin="publisher",
-                refresh=True,
-                geo_layers=geo_layers,
-                recent=recent,
-            )
+            summary, geo_errors = _ingest_one(target_db, src, recent=recent, geo_layers=geo_layers)
+            for kind, message in geo_errors.items():
+                failed[f"{src}/geo/{kind}"] = message
+                print(f"[error] {src}/geo/{kind} failed: {message}", file=sys.stderr)
             print(
                 f"[ok] {src}: {summary.production_rows:,} rows, "
                 f"{len(summary.partitions)} partition(s), geo={summary.geo_counts}"

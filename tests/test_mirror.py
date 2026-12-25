@@ -10,10 +10,11 @@ from typing import Any
 import geopandas as gpd
 import httpx2
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import shapely
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from ogprod import DEFAULT_MIRROR, MirrorError, Store, mirror, schema
@@ -595,3 +596,48 @@ def test_sanity_gate_skips_unchanged_and_preexisting_historical_anomalies() -> N
         remote,
     )
     assert any("brazil/1998 (onshore)" in msg and "zero oil and gas" in msg for msg in issues)
+
+
+def _monthly_table(oil_by_month: dict[int, float], *, environment: str | None = None) -> pa.Table:
+    months = sorted(oil_by_month)
+    n = len(months)
+    return base.build_production_table(
+        source="norway",
+        entity_type=schema.EntityType.FIELD,
+        entity_id=pd.Series(["F1"] * n),
+        entity_name=pd.Series(["F1"] * n),
+        period=pd.Series([date(2026, m, 1) for m in months]),
+        environment=pd.Series([environment] * n, dtype="string"),
+        rates={"oil_prod": pd.Series([oil_by_month[m] for m in months])},
+    )
+
+
+@given(factor=st.floats(0.01, 1000.0), months=st.integers(2, 12))
+def test_monthly_restatement_check_is_two_sided(factor: float, months: int) -> None:
+    # Stay clear of the exact thresholds, where float32 storage decides the outcome.
+    assume(abs(factor - 0.85) > 1e-3 and abs(factor - 2.0) > 1e-3)
+    old = _monthly_table(dict.fromkeys(range(1, months + 1), 1000.0))
+    new = _monthly_table(dict.fromkeys(range(1, months + 1), 1000.0 * factor))
+    issues = mirror.check_monthly_restatements("norway/2026", old, new)
+    assert bool(issues) == (factor < 0.85 or factor > 2.0)
+
+
+def test_monthly_restatement_check_compares_only_matching_months() -> None:
+    old = _monthly_table({1: 1000.0, 2: 1000.0, 3: 100.0})
+    # Three new months and a late-filled newest month are ordinary growth.
+    grown = _monthly_table({1: 1000.0, 2: 1010.0, 3: 1000.0, 4: 1000.0, 5: 1000.0, 6: 1000.0})
+    assert mirror.check_monthly_restatements("norway/2026", old, grown) == []
+
+    # New months must not mask an old month collapsing or vanishing.
+    masked = _monthly_table({1: 1000.0, 2: 10.0, 3: 1000.0, 4: 1000.0, 5: 1000.0})
+    (issue,) = mirror.check_monthly_restatements("norway/2026", old, masked)
+    assert "norway/2026 oil_prod" in issue
+    assert "2026-02" in issue
+    vanished = _monthly_table({1: 1000.0, 3: 1000.0, 4: 1000.0})
+    assert mirror.check_monthly_restatements("norway/2026", old, vanished)
+
+
+def test_monthly_restatement_check_ignores_immaterial_months() -> None:
+    old = _monthly_table({1: 1000.0, 2: 1.0, 3: 1000.0})
+    new = _monthly_table({1: 1000.0, 2: 5.0, 3: 1000.0})
+    assert mirror.check_monthly_restatements("norway/2026", old, new) == []

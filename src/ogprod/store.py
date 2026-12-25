@@ -511,6 +511,23 @@ class IngestSummary:
     geo_counts: dict[str, int]
 
 
+class GeoIngestError(RuntimeError):
+    """Production was saved, but one or more geospatial layers could not be refreshed.
+
+    ``summary`` describes what was saved; ``errors`` maps each failed layer to its error.
+    A failed layer keeps its previously stored file, if any.
+    """
+
+    def __init__(self, summary: IngestSummary, errors: dict[str, str]) -> None:
+        details = "; ".join(f"{kind} ({msg})" for kind, msg in sorted(errors.items()))
+        super().__init__(
+            f"{summary.source}: {summary.production_rows:,} production rows saved, "
+            f"but geo layer(s) failed: {details}"
+        )
+        self.summary = summary
+        self.errors = errors
+
+
 def _safe_remote_dest(work_dir: Path, remote_key: str) -> Path:
     if not remote_key or "\\" in remote_key or "\x00" in remote_key:
         raise ValueError(f"unsafe remote file key: {remote_key!r}")
@@ -673,7 +690,11 @@ class Store:
         mirror_manifest: dict[str, Any] | None = None,
         **options: Any,
     ) -> IngestSummary:
-        """Download, normalize, or mirror-sync a source's production and spatial tables."""
+        """Download, normalize, or mirror-sync a source's production and spatial tables.
+
+        Raises :class:`GeoIngestError` after saving everything else when a publisher's
+        geospatial layer fails.
+        """
         connector = sources.get(source)
         _validate_ingest_args(
             origin=origin,
@@ -719,15 +740,15 @@ class Store:
                 client=client,
                 options=options,
             )
-            geo_counts = (
+            geo_counts, geo_errors = (
                 self._ingest_geo_layers(connector, work_dir, refresh=refresh, client=client)
                 if geo_layers
-                else {}
+                else ({}, {})
             )
 
         src_entry["updated_at"] = datetime.now(tz=UTC).isoformat()
         save_manifest(manifest, self.root)
-        return IngestSummary(
+        summary = IngestSummary(
             source=source,
             files_ingested=ingested,
             files_skipped=skipped,
@@ -735,6 +756,9 @@ class Store:
             partitions=tuple(dict.fromkeys(partitions)),
             geo_counts=geo_counts,
         )
+        if geo_errors:
+            raise GeoIngestError(summary, geo_errors)
+        return summary
 
     def _ingest_from_mirror(
         self,
@@ -954,25 +978,40 @@ class Store:
         *,
         refresh: bool,
         client: httpx2.Client | None,
-    ) -> dict[str, int]:
+    ) -> tuple[dict[str, int], dict[str, str]]:
         counts: dict[str, int] = {}
+        errors: dict[str, str] = {}
         with base.open_client(client) as http:
             for kind in schema.GeoKind:
                 target = _geo_path(self.root, kind, connector.name)
                 if target.exists() and not refresh:
                     continue
                 try:
-                    downloads = connector.fetch_geo(
-                        kind, work_dir / "geo" / kind.value, client=http
-                    )
-                except NotImplementedError:
+                    count = self._ingest_geo_layer(connector, kind, work_dir, client=http)
+                except Exception as err:
+                    errors[kind.value] = f"{type(err).__name__}: {err}"
                     continue
-                if not downloads:
-                    continue
-                gdf = connector.parse_geo(kind, [d.path for d in downloads])
-                write_geo(gdf, kind, root=self.root)
-                counts[kind.value] = len(gdf)
-        return counts
+                if count is not None:
+                    counts[kind.value] = count
+        return counts, errors
+
+    def _ingest_geo_layer(
+        self,
+        connector: base.Source,
+        kind: schema.GeoKind,
+        work_dir: Path,
+        *,
+        client: httpx2.Client,
+    ) -> int | None:
+        try:
+            downloads = connector.fetch_geo(kind, work_dir / "geo" / kind.value, client=client)
+        except NotImplementedError:
+            return None
+        if not downloads:
+            return None
+        gdf = connector.parse_geo(kind, [d.path for d in downloads])
+        write_geo(gdf, kind, root=self.root)
+        return len(gdf)
 
     def production(
         self,

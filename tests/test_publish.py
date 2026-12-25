@@ -13,7 +13,15 @@ import pandas as pd
 import pytest
 import shapely
 
-from ogprod import MirrorError, Store, mirror, schema, sources
+from ogprod import (
+    GeoIngestError,
+    IngestSummary,
+    MirrorError,
+    Store,
+    mirror,
+    schema,
+    sources,
+)
 from ogprod.sources import base
 from ogprod.store import write_geo, write_production
 from scripts import ci_refresh, publish_mirror
@@ -1076,3 +1084,123 @@ def test_ci_refresh_two_phase_state_handoff(
     out_text = gh_out.read_text(encoding="utf-8")
     assert "succeeded=norway\n" in out_text
     assert "failed=mexico\n" in out_text
+
+
+def _published_baseline(data_dir: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Manifest and file contents a mirror would hold after publishing ``data_dir``."""
+    store_root = data_dir / "store"
+    local = publish_mirror.scan_local_store(store_root)
+    manifest = mirror.merge_mirror_manifest(None, local)
+    files = {
+        rel: (store_root / rel).read_bytes() for rel in publish_mirror._manifest_paths(manifest)
+    }
+    files.pop("manifest.json", None)
+    return manifest, files
+
+
+def _publish(data_dir: Path, api: FakeHfApi, **kwargs: Any) -> publish_mirror.PublishResult:
+    return publish_mirror.publish_store(
+        data_dir=data_dir,
+        repo_id="mralbu/ogprod",
+        api=api,
+        operation_classes=(FakeAdd, FakeDelete),
+        **kwargs,
+    )
+
+
+def _month_rows(oil: list[float]) -> list[tuple[str, date, float]]:
+    return [("F1", date(2026, i, 1), v) for i, v in enumerate(oil, start=1)]
+
+
+def test_publish_blocks_unit_spike_against_published_months(tmp_path: Path) -> None:
+    _populate_store(tmp_path / "old", rows=_month_rows([100.0, 100.0, 100.0]))
+    manifest, files = _published_baseline(tmp_path / "old")
+    api = FakeHfApi(manifest=manifest, file_contents=files, tmp_dir=tmp_path)
+
+    _populate_store(tmp_path / "bad", rows=_month_rows([1e5, 1e5, 1e5, 1e5]))
+    with pytest.raises(publish_mirror.SanityGateError, match="rose above 2x") as exc_info:
+        _publish(tmp_path / "bad", api)
+    assert exc_info.value.failed_sources == ("norway",)
+    assert api.commits == []
+    assert _publish(tmp_path / "bad", api, force_sources=["norway"]).changed is True
+
+    _populate_store(tmp_path / "good", rows=_month_rows([100.0, 101.0, 100.0, 100.0]))
+    assert _publish(tmp_path / "good", api).changed is True
+
+
+def test_ci_refresh_holds_back_only_the_geo_layer_that_fails_the_gate(tmp_path: Path) -> None:
+    _populate_store(tmp_path / "old", rows=_month_rows([100.0, 100.0]), geo_count=10)
+    manifest, files = _published_baseline(tmp_path / "old")
+    api = FakeHfApi(manifest=manifest, file_contents=files, tmp_dir=tmp_path)
+    _populate_store(tmp_path / "new", rows=_month_rows([100.0, 100.0, 100.0]), geo_count=2)
+
+    outcome = ci_refresh.publish_ingested(
+        ["norway"],
+        {},
+        data_dir=tmp_path / "new",
+        repo_id="mralbu/ogprod",
+        publish_fn=lambda **kw: publish_mirror.publish_store(
+            **kw, api=api, operation_classes=(FakeAdd, FakeDelete)
+        ),
+    )
+    assert outcome.succeeded == ("norway",)
+    assert list(outcome.failed) == ["norway/geo/facilities"]
+    ops = {op.path_in_repo: op for op in api.commits[0]["operations"]}
+    assert set(ops) == {"production/source=norway/year=2026/data.parquet", "manifest.json"}
+    pushed = json.loads(ops["manifest.json"].path_or_fileobj.decode("utf-8"))
+    assert pushed["sources"]["norway"]["geo"] == manifest["sources"]["norway"]["geo"]
+
+
+def test_publish_refuses_files_that_fail_integrity_checks(tmp_path: Path) -> None:
+    api = FakeHfApi(manifest=mirror.merge_mirror_manifest(None, {}), tmp_dir=tmp_path)
+    _populate_store(tmp_path, source="norway", rows=_month_rows([100.0]))
+    _populate_store(tmp_path, source="uk", rows=_month_rows([100.0]))
+    store_root = tmp_path / "store"
+
+    # A partition holding another source's rows, and a geo layer with a blank name.
+    norway = store_root / "production/source=norway/year=2026/data.parquet"
+    norway.write_bytes((store_root / "production/source=uk/year=2026/data.parquet").read_bytes())
+    uk_facilities = store_root / "geo/facilities/uk.parquet"
+    gdf = gpd.read_parquet(uk_facilities)
+    gdf["facility_name"] = "  "
+    gdf.to_parquet(uk_facilities)
+
+    with pytest.raises(publish_mirror.SanityGateError) as exc_info:
+        _publish(tmp_path, api)
+    assert exc_info.value.failed_sources == ("norway",)
+    assert exc_info.value.failed_geo == ("uk/geo/facilities",)
+    assert "unexpected source values ['uk']" in str(exc_info.value)
+    assert "whitespace-only" in str(exc_info.value)
+    assert api.commits == []
+
+
+def test_publish_does_not_block_on_historical_month_gaps(tmp_path: Path) -> None:
+    # Real gaps exist upstream (e.g. Alaska), so continuity findings stay audit-only.
+    api = FakeHfApi(manifest=mirror.merge_mirror_manifest(None, {}), tmp_dir=tmp_path)
+    rows = [("F1", date(2026, m, 1), 100.0) for m in (1, 6)]
+    _populate_store(tmp_path, rows=rows)
+    assert not Store(tmp_path).audit(source="norway").ok
+    assert _publish(tmp_path, api).changed is True
+
+
+def test_ci_refresh_publishes_production_when_geo_ingest_fails(tmp_path: Path) -> None:
+    class StubStore(Store):
+        def ingest(self, source: str, **_kwargs: Any) -> IngestSummary:
+            # A stale layer from an earlier local run must not be republished.
+            _populate_store(self.root, source=source, rows=_month_rows([100.0]))
+            summary = IngestSummary(source, 1, 0, 1, (), {})
+            raise GeoIngestError(summary, {"facilities": "ValueError: bad shapefile"})
+
+    api = FakeHfApi(manifest=mirror.merge_mirror_manifest(None, {}), tmp_dir=tmp_path)
+    outcome = ci_refresh.run_refresh(
+        ["norway"],
+        db=StubStore(tmp_path / "data"),
+        recent=False,
+        publish_fn=lambda **kw: publish_mirror.publish_store(
+            **kw, api=api, operation_classes=(FakeAdd, FakeDelete)
+        ),
+    )
+    assert outcome.succeeded == ("norway",)
+    assert outcome.failed == {"norway/geo/facilities": "ValueError: bad shapefile"}
+    paths = {op.path_in_repo for op in api.commits[0]["operations"]}
+    assert paths == {"production/source=norway/year=2026/data.parquet", "manifest.json"}

@@ -11,7 +11,7 @@ import pyarrow as pa
 import pytest
 import shapely
 
-from ogprod import Store, schema
+from ogprod import GeoIngestError, Store, schema, sources
 from ogprod.sources import base
 from ogprod.store import load_geo, load_production, write_geo, write_production
 
@@ -631,3 +631,57 @@ def test_store_filters_environment_on_single_file_sources_and_rejects_mirror_opt
     df = it_db.production(source="italy")
     assert set(df["field_id"]) == {"BARBARA"}
     assert set(df["environment"]) == {"offshore"}
+
+
+def test_geo_failure_keeps_production_manifest_and_healthy_layers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx2
+
+    connector = sources.get("norway")
+    old_fields = gpd.GeoDataFrame(
+        {"source": ["norway"], "field_id": ["OLD"], "field_name": ["OLD"]},
+        geometry=[shapely.box(2, 60, 3, 61)],
+        crs="EPSG:4326",
+    )
+    write_geo(old_fields, schema.GeoKind.FIELDS, root=tmp_path)
+    facilities = gpd.GeoDataFrame(
+        {"source": ["norway"], "facility_id": ["A"], "facility_name": ["A"]},
+        geometry=[shapely.Point(2, 60)],
+        crs="EPSG:4326",
+    )
+
+    def fetch_geo(
+        _self: base.Source, kind: schema.GeoKind, dest_dir: Path, *, client: httpx2.Client
+    ) -> list[base.DownloadResult]:
+        del client
+        if kind is schema.GeoKind.FIELDS:
+            raise ValueError("not a fields shapefile")
+        if kind is schema.GeoKind.WELLS:
+            raise NotImplementedError
+        return [base.DownloadResult(url="https://x.test", path=dest_dir, sha256="0", size_bytes=1)]
+
+    monkeypatch.setattr(type(connector), "fetch_geo", fetch_geo)
+    monkeypatch.setattr(type(connector), "parse_geo", lambda *_args: facilities)
+    csv_body = (
+        b"prfInformationCarrier,prfYear,prfMonth,prfPrdOilNetMillSm3,prfNpdidInformationCarrier\n"
+        b"TROLL,2026,1,1.0,46437\n"
+    )
+    transport = httpx2.MockTransport(
+        lambda req: httpx2.Response(200, content=csv_body, request=req)
+    )
+    db = Store(tmp_path)
+    with (
+        httpx2.Client(transport=transport) as client,
+        pytest.raises(GeoIngestError, match="not a fields shapefile") as exc_info,
+    ):
+        db.ingest("norway", origin="publisher", refresh=True, client=client)
+
+    assert exc_info.value.errors == {"fields": "ValueError: not a fields shapefile"}
+    assert exc_info.value.summary.production_rows == 1
+    assert exc_info.value.summary.geo_counts == {"facilities": 1}
+    assert len(db.production(source="norway")) == 1
+    assert db.fields(source="norway")["field_id"].tolist() == ["OLD"]
+    entry = db.manifest()["sources"]["norway"]
+    assert "updated_at" in entry
+    assert "field_production_monthly.csv" in entry["files"]

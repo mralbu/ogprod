@@ -19,7 +19,7 @@ or inside the project as `uv run ogprod`). `ogprod --help` and
 | Command | Description |
 |---|---|
 | `sources` | List registered data source connectors |
-| `ingest SOURCE [OPTIONS]` | Sync pre-built Parquet from the Hugging Face mirror (`--origin mirror`, default; supports `--mirror`, `--revision`) or fetch live from regulator portals (`--origin publisher`; supports `--environment`, `--recent`, `--keep-raw`). Also supports repeatable `--year`, `--refresh`, `--no-geo`, `--files`, `--data-dir` |
+| `ingest SOURCE [OPTIONS]` | Sync pre-built Parquet from the Hugging Face mirror (`--origin mirror`, default; supports `--mirror`, `--revision`) or fetch live from regulator portals (`--origin publisher`; supports `--environment`, `--recent`, `--keep-raw`). Also supports repeatable `--year`, `--refresh`, `--no-geo`, `--files`, `--data-dir` If a publisher geo layer fails, production and the other layers are still saved, the previous layer file is kept, and the command exits 1 naming the layer. |
 | `coverage [--data-dir DIR]` | Summarize stored production rows, periods, and geo counts per source |
 | `audit [OPTIONS]` | Audit stored Parquet and GeoParquet tables for continuity, zero-hydrocarbon months, staleness, join coverage, and geo hygiene. Supports `--source`, `--stale-months`, `--strict`, `--json`, `--data-dir` |
 | `sql QUERY [--data-dir DIR]` | Run a DuckDB SQL query over `production`, `fields`, `facilities`, and `wells` |

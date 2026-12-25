@@ -359,7 +359,7 @@ def _extract_rates(
     for src_col, dst_col, factor in _RATE_SPECS:
         if src_col not in cols:
             continue
-        vol = pd.to_numeric(frame[cols[src_col]], errors="coerce")
+        vol = base.coerce_rates(frame[cols[src_col]], f"argentina {src_col}")
         rates[dst_col] = (vol * factor) / days
     return rates
 

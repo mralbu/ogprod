@@ -216,6 +216,9 @@ def _iter_monthly_records(
     ]
     rows = list(reader)
     num_locale = _detect_csv_column_locale(rows, [col for col, _ in month_cols], default="eu")
+    cells = pd.Series([row.get(col) for row in rows for col, _ in month_cols], dtype="object")
+    unreadable = cells.map(lambda value: _parse_float(value, locale=num_locale) is None)
+    base.warn_unparseable(cells.loc[unreadable.astype(bool)], "italy monthly volume")
     buckets: dict[tuple[str, date], dict[str, Any]] = {}
     for row in rows:
         mineral_spec = _MINERAL_MAP.get((row.get(cols["minerale"]) or "").strip().upper())

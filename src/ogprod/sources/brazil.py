@@ -333,7 +333,7 @@ def parse_br_number(
         if resolved == "eu"
         else cleaned.str.replace(",", "", regex=False)
     )
-    return pd.to_numeric(normalized, errors="coerce")
+    return base.coerce_rates(normalized, f"brazil {series.name}")
 
 
 def parse_dms_coord(value: str | float | None) -> float | None:

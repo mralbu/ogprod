@@ -9,6 +9,7 @@ import os
 import re
 import tempfile
 import time
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
@@ -37,6 +38,16 @@ VALID_ENVIRONMENTS: frozenset[str] = frozenset({"onshore", "offshore"})
 _MULTI_DOT_THOUSANDS_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:\.\d{3}){2,}$")
 _SINGLE_DOT_THOUSANDS_RE = re.compile(r"^[+-]?[1-9]\d{0,2}\.\d{3}$")
 _MULTI_COMMA_THOUSANDS_RE = re.compile(r"^[+-]?[1-9]\d{0,2}(?:,\d{3}){2,}$")
+
+
+#: Placeholders publishers use for "no value"; anything else unparseable is reported.
+_MISSING_VALUE_MARKERS = frozenset(
+    {"", "-", "--", "N/A", "NA", "NAN", "N/D", "ND", "NULL", "NONE", "NO DISPONIBLE"}
+)
+
+
+class UnparseableValueWarning(UserWarning):
+    """Published values were stored as missing because they are not readable as numbers."""
 
 
 def _classify_number_token(token: str) -> Literal["eu", "iso", "ambiguous", "neutral"]:
@@ -505,10 +516,31 @@ def _clean_string_series(series: pd.Series | None, length: int, *, fill: str | N
     return pa.array(text, type=pa.string(), from_pandas=True)
 
 
-def _clean_rate_series(series: pd.Series | None, length: int) -> pa.Array:
+def warn_unparseable(values: pd.Series, label: str) -> None:
+    """Warn with a count and samples when ``values`` holds more than missing-value markers."""
+    text = values.dropna().astype("string").str.strip()
+    bad = text.loc[~text.str.upper().isin(_MISSING_VALUE_MARKERS)]
+    if bad.empty:
+        return
+    samples = ", ".join(repr(v) for v in bad.drop_duplicates().head(5))
+    warnings.warn(
+        f"{label}: {len(bad)} unparseable value(s) stored as missing: {samples}",
+        UnparseableValueWarning,
+        stacklevel=3,
+    )
+
+
+def coerce_rates(series: pd.Series, label: str) -> pd.Series:
+    """Convert to numbers like ``pd.to_numeric(errors="coerce")``, reporting what is lost."""
+    numeric = pd.to_numeric(series, errors="coerce")
+    warn_unparseable(series.loc[(numeric.isna() & series.notna()).to_numpy()], label)
+    return numeric
+
+
+def _clean_rate_series(series: pd.Series | None, length: int, label: str) -> pa.Array:
     if series is None:
         return pa.array([None] * length, type=pa.float32())
-    numeric = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float32, na_value=np.nan)
+    numeric = coerce_rates(series, label).to_numpy(dtype=np.float32, na_value=np.nan)
     mask = np.isnan(numeric)
     return pa.array(numeric, mask=mask, type=pa.float32())
 
@@ -653,7 +685,7 @@ def _assemble_arrow_table(
         "period": period_dates,
     }
     for rate_col in schema.RATE_COLUMNS:
-        columns[rate_col] = _clean_rate_series(rates.get(rate_col), n)
+        columns[rate_col] = _clean_rate_series(rates.get(rate_col), n, f"{source} {rate_col}")
     table = pa.table(columns, schema=schema.PRODUCTION_SCHEMA)
     return schema.validate_production(table)
 

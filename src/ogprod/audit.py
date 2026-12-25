@@ -121,7 +121,8 @@ def _discover_store_sources(root: Path, source: str | None) -> list[str]:
     return [clean]
 
 
-def _audit_one_partition(path: Path, src: str, year: int) -> list[AuditFinding]:
+def audit_partition(path: Path, src: str, year: int) -> list[AuditFinding]:
+    """Check that one production partition is readable, valid, and holds only its own rows."""
     findings: list[AuditFinding] = []
     try:
         table = pq.read_table(path)
@@ -175,7 +176,7 @@ def _audit_production_partitions(
             if not data_file.exists():
                 continue
             year = int(yr_dir.name.split("=", 1)[1])
-            part_findings = _audit_one_partition(data_file, src, year)
+            part_findings = audit_partition(data_file, src, year)
             findings.extend(part_findings)
             if any(f.check == "partition" for f in part_findings):
                 unreadable.add(data_file.resolve())
@@ -459,6 +460,16 @@ def _audit_geo_string_columns(
     return findings
 
 
+def audit_geo_file(path: Path, src: str, kind: schema.GeoKind) -> list[AuditFinding]:
+    """Check one geospatial layer's schema, whitespace, dates, and placeholder keys."""
+    try:
+        gdf = gpd.read_parquet(path)
+        schema.validate_geo(gdf, kind)
+    except Exception as err:
+        return [AuditFinding("error", src, "geo_schema", f"{kind.value}: invalid ({err})")]
+    return _audit_geo_string_columns(gdf, src, kind)
+
+
 def _audit_geo_tables(root: Path, selected: list[str]) -> tuple[list[AuditFinding], set[Path]]:
     findings: list[AuditFinding] = []
     unreadable: set[Path] = set()
@@ -468,16 +479,10 @@ def _audit_geo_tables(root: Path, selected: list[str]) -> tuple[list[AuditFindin
             path = geo_root / kind.value / f"{src}.parquet"
             if not path.exists():
                 continue
-            try:
-                gdf = gpd.read_parquet(path)
-                schema.validate_geo(gdf, kind)
-            except Exception as err:
-                findings.append(
-                    AuditFinding("error", src, "geo_schema", f"{kind.value}: invalid ({err})")
-                )
+            layer_findings = audit_geo_file(path, src, kind)
+            findings.extend(layer_findings)
+            if any(f.check == "geo_schema" for f in layer_findings):
                 unreadable.add(path.resolve())
-                continue
-            findings.extend(_audit_geo_string_columns(gdf, src, kind))
     return findings, unreadable
 
 

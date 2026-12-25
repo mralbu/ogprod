@@ -8,6 +8,8 @@ Features:
 - Computes SHA-256, byte size, row counts, period spans, and rate sums per partition.
 - Skips unchanged files whose ``(bytes, sha256)`` already match the remote manifest.
 - Enforces sanity gates (>15% production row/rate drop, >10% geo row drop, empty files).
+- Compares every already published month of a changed partition with the mirror's copy
+  (drop >15% or rise >2x) and refuses files that fail integrity checks (ADR 0015).
 - Merges changed entries into remote ``manifest.json`` without deleting untouched partitions.
 - Supports ``--prune-legacy`` for the one-time v1 -> v2 cutover (deletes legacy files & resets).
 - Pushes atomically via ``HfApi.create_commit(..., parent_commit=...)`` and emits
@@ -21,13 +23,15 @@ import importlib
 import json
 import os
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ogprod import mirror, schema, sources, store
+import pyarrow.parquet as pq
+
+from ogprod import audit, mirror, schema, sources, store
 
 _PRESERVED_ROOT_FILES = frozenset({".gitattributes", "LICENSE", "README.md", "manifest.json"})
 
@@ -401,11 +405,22 @@ endorse this dataset or any derivative product.
 
 
 class SanityGateError(RuntimeError):
-    """Raised when one or more sanity-gate checks fail before publishing."""
+    """Raised when one or more sanity-gate checks fail before publishing.
 
-    def __init__(self, message: str, *, failed_sources: tuple[str, ...] = ()) -> None:
+    ``failed_sources`` lists sources whose production failed; ``failed_geo`` lists
+    ``<source>/geo/<kind>`` layers that failed on their own.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        failed_sources: tuple[str, ...] = (),
+        failed_geo: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(message)
         self.failed_sources = failed_sources
+        self.failed_geo = failed_geo
 
 
 @dataclass(frozen=True)
@@ -668,24 +683,86 @@ def _resolve_card_writes(
     return write_readme, write_license
 
 
+def _check_changed_partitions(
+    store_root: Path,
+    source: str,
+    production: dict[str, Any],
+    published: dict[str, Any],
+    fetch_published: Callable[[str], Path | None],
+) -> list[str]:
+    issues: list[str] = []
+    for year, entry in production.items():
+        old_entry = published.get(year)
+        if mirror.entry_unchanged(old_entry, entry):
+            continue
+        rel = str(entry["path"])
+        findings = audit.audit_partition(store_root / rel, source, int(year))
+        issues.extend(f"{source}/{f.message}" for f in findings if f.severity == "error")
+        old_path = fetch_published(rel) if old_entry is not None and not findings else None
+        if old_path is not None:
+            issues.extend(
+                mirror.check_monthly_restatements(
+                    f"{source}/{year}", pq.read_table(old_path), pq.read_table(store_root / rel)
+                )
+            )
+    return issues
+
+
+def _check_changed_geo(
+    store_root: Path, source: str, geo: dict[str, Any], published: dict[str, Any]
+) -> list[str]:
+    return [
+        f"{source}/geo/{kind}: {finding.message}"
+        for kind, entry in geo.items()
+        if not mirror.entry_unchanged(published.get(kind), entry)
+        for finding in audit.audit_geo_file(
+            store_root / str(entry["path"]), source, schema.GeoKind(kind)
+        )
+        if finding.severity == "error"
+    ]
+
+
+def _split_failures(violations: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Split ``<source>/...`` violations into failed sources and failed geo layers."""
+    geo = {v.split(":", 1)[0] for v in violations if v.split("/", 2)[1] == "geo"}
+    production = {v.split("/", 1)[0] for v in violations if v.split("/", 2)[1] != "geo"}
+    return tuple(sorted(production)), tuple(sorted(geo))
+
+
 def _check_publish_sanity(
+    store_root: Path,
     local_sources: dict[str, Any],
     baseline: dict[str, Any] | None,
+    fetch_published: Callable[[str], Path | None],
     *,
     force: bool,
     force_sources: Iterable[str] | None,
 ) -> None:
     if force:
         return
-    violations = mirror.check_sanity_gate(local_sources, baseline)
     forced = set(force_sources or ())
-    blocking = [v for v in violations if v.split("/", 1)[0] not in forced]
+    checked = {name: data for name, data in local_sources.items() if name not in forced}
+    blocking = mirror.check_sanity_gate(checked, baseline)
+    published_sources = (baseline or {}).get("sources") or {}
+    for name, data in sorted(checked.items()):
+        published = published_sources.get(name, {})
+        blocking += _check_changed_partitions(
+            store_root,
+            name,
+            data.get("production", {}),
+            published.get("production", {}),
+            fetch_published,
+        )
+        blocking += _check_changed_geo(
+            store_root, name, data.get("geo", {}), published.get("geo", {})
+        )
     if blocking:
-        bad_sources = tuple(sorted({v.split("/", 1)[0] for v in blocking if "/" in v}))
+        bad_sources, bad_geo = _split_failures(blocking)
         details = "\n  - ".join(blocking)
         raise SanityGateError(
             f"sanity gate failed (pass --force-sources or --force to override):\n  - {details}",
             failed_sources=bad_sources,
+            failed_geo=bad_geo,
         )
 
 
@@ -694,6 +771,7 @@ def plan_publish_operations(
     local_sources: dict[str, Any],
     remote_manifest: dict[str, Any] | None,
     *,
+    fetch_published: Callable[[str], Path | None],
     remote_files: list[str] | None = None,
     prune_legacy: bool = False,
     force: bool = False,
@@ -720,7 +798,14 @@ def plan_publish_operations(
         _validate_prune_legacy_store(local_sources, remote_manifest)
 
     baseline = remote_manifest if is_v2_remote else None
-    _check_publish_sanity(local_sources, baseline, force=force, force_sources=force_sources)
+    _check_publish_sanity(
+        store_root,
+        local_sources,
+        baseline,
+        fetch_published,
+        force=force,
+        force_sources=force_sources,
+    )
 
     remote_entries = _remote_entry_map(baseline)
     uploads, skipped = _diff_local_uploads(store_root, local_sources, remote_entries)
@@ -774,6 +859,24 @@ def fetch_remote_state(
     )
     remote_manifest = json.loads(local_manifest.read_text(encoding="utf-8"))
     return parent_commit, remote_manifest, remote_files
+
+
+def _published_file_fetcher(
+    api: Any, repo_id: str, revision: str | None, remote_files: list[str]
+) -> Callable[[str], Path | None]:
+    """Return a loader for published files, pinned to ``revision``; ``None`` if not there."""
+    available = set(remote_files)
+
+    def fetch(rel_path: str) -> Path | None:
+        if rel_path not in available:
+            return None
+        return Path(
+            api.hf_hub_download(
+                repo_id=repo_id, filename=rel_path, repo_type="dataset", revision=revision
+            )
+        )
+
+    return fetch
 
 
 def _emit_github_output(key: str, value: str) -> None:
@@ -972,6 +1075,9 @@ def _plan_and_commit(
             store_root,
             local_sources,
             remote_manifest,
+            fetch_published=_published_file_fetcher(
+                hf_api, target_repo, parent_commit, remote_files
+            ),
             remote_files=remote_files,
             prune_legacy=prune_legacy,
             force=force,
@@ -997,6 +1103,12 @@ def _plan_and_commit(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def _drop_geo_layers(local_sources: dict[str, Any], skip_geo: Iterable[str]) -> None:
+    for key in skip_geo:
+        source, _, kind = key.split("/")
+        local_sources.get(source, {}).get("geo", {}).pop(kind, None)
+
+
 def publish_store(
     *,
     data_dir: str | Path | None = None,
@@ -1006,6 +1118,7 @@ def publish_store(
     dry_run: bool = False,
     force: bool = False,
     force_sources: Iterable[str] | None = None,
+    skip_geo: Iterable[str] = (),
     prune_legacy: bool = False,
     update_card: bool = False,
     tag: str | None = None,
@@ -1013,7 +1126,10 @@ def publish_store(
     api: Any | None = None,
     operation_classes: tuple[Any, Any] | None = None,
 ) -> PublishResult:
-    """Scan local Layer-1 store, verify sanity gates, and atomically commit to Hugging Face."""
+    """Scan local Layer-1 store, verify sanity gates, and atomically commit to Hugging Face.
+
+    ``skip_geo`` lists ``<source>/geo/<kind>`` layers to leave as they are on the mirror.
+    """
     years_list = list(selected_years) if selected_years is not None else None
     forced_list = list(dict.fromkeys(force_sources)) if force_sources is not None else None
     if forced_list:
@@ -1033,6 +1149,7 @@ def publish_store(
     src_filter = set(selected_sources) if selected_sources is not None else None
     yr_filter = set(years_list) if years_list is not None else None
     local_sources = scan_local_store(store_root, source_filter=src_filter, year_filter=yr_filter)
+    _drop_geo_layers(local_sources, skip_geo)
     if prune_legacy:
         missing_reg = _missing_registered_sources(local_sources)
         if missing_reg:

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from ogprod import GeoIngestError, IngestSummary, Store
 from ogprod.cli import APP_NAME, SHELLS, cli, skill_text
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -175,3 +176,19 @@ def test_cli_validation_and_domain_errors_emit_clean_click_errors(tmp_path: Path
 
     assert "git+https://github.com/mralbu/ogprod" in skill_text()
     assert "uv tool install ogprod" not in skill_text()
+
+
+def test_ingest_reports_geo_failure_as_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_self: Store, source: str, **_kwargs: object) -> IngestSummary:
+        summary = IngestSummary(source, 1, 0, 1234, (), {})
+        raise GeoIngestError(summary, {"fields": "ValueError: bad shapefile"})
+
+    monkeypatch.setattr(Store, "ingest", fail)
+    result = CliRunner().invoke(
+        cli, ["ingest", "norway", "--origin", "publisher", "--data-dir", str(tmp_path)]
+    )
+    assert result.exit_code == 1
+    assert "Error: norway: 1,234 production rows saved" in result.output
+    assert "fields (ValueError: bad shapefile)" in result.output

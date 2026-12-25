@@ -200,7 +200,7 @@ def _clean_text(value: Any) -> str | None:
 
 def _parse_numeric_series(series: pd.Series) -> pd.Series:
     cleaned = series.astype("string").str.replace(",", "", regex=False).str.strip()
-    return pd.to_numeric(cleaned, errors="coerce")
+    return base.coerce_rates(cleaned, f"colombia {series.name}")
 
 
 def _year_ranges(

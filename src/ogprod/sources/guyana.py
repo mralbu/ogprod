@@ -523,7 +523,7 @@ def _parse_numeric_series(series: pd.Series) -> pd.Series:
         .str.strip()
         .str.replace(",", "", regex=False)
     )
-    return pd.to_numeric(cleaned, errors="coerce")
+    return base.coerce_rates(cleaned, f"guyana {series.name}")
 
 
 def _sheet_max_date(df: pd.DataFrame, value_cols: Sequence[str]) -> pd.Timestamp | None:

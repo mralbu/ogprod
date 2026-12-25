@@ -14,7 +14,7 @@ from click.shell_completion import get_completion_class
 
 from ogprod import sources
 from ogprod.mirror import MirrorError
-from ogprod.store import Store
+from ogprod.store import GeoIngestError, Store
 
 APP_NAME = "ogprod"
 COMPLETE_VAR = f"_{APP_NAME.replace('-', '_').upper()}_COMPLETE"
@@ -26,7 +26,7 @@ SKILLS_DIR = Path.home() / ".claude" / "skills"
 def _handle_cli_errors() -> Generator[None]:
     try:
         yield
-    except (KeyError, ValueError, MirrorError, duckdb.Error) as err:
+    except (KeyError, ValueError, MirrorError, GeoIngestError, duckdb.Error) as err:
         msg = str(err.args[0]) if isinstance(err, KeyError) and err.args else str(err)
         raise click.ClickException(msg) from err
 

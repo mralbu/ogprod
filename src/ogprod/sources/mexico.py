@@ -232,7 +232,7 @@ def _decode_sih(content: bytes) -> str:
 
 
 def _sum_gas_mmpcd(frame: pd.DataFrame, cols: dict[str, str], keys: tuple[str, ...]) -> pd.Series:
-    present = [pd.to_numeric(frame[cols[k]], errors="coerce") for k in keys if k in cols]
+    present = [base.coerce_rates(frame[cols[k]], f"mexico {k}") for k in keys if k in cols]
     if not present:
         return pd.Series(np.nan, index=frame.index, dtype="float64")
     if len(present) == 1:
@@ -285,14 +285,15 @@ def _parse_campos_frame(frame: pd.DataFrame, cols: dict[str, str]) -> pa.Table:
     field_id = field_id.mask(field_id == "", fallback_id)
 
     rates = {
-        "oil_prod": pd.to_numeric(frame[cols["petroleo_mbd"]], errors="coerce") * 1000.0
+        "oil_prod": base.coerce_rates(frame[cols["petroleo_mbd"]], "mexico petroleo_mbd") * 1000.0
         if "petroleo_mbd" in cols
         else pd.Series(np.nan, index=frame.index),
-        "condensate_prod": pd.to_numeric(frame[cols["condensado_mbd"]], errors="coerce") * 1000.0
+        "condensate_prod": base.coerce_rates(frame[cols["condensado_mbd"]], "mexico condensado_mbd")
+        * 1000.0
         if "condensado_mbd" in cols
         else pd.Series(np.nan, index=frame.index),
         "gas_prod": _sum_gas_mmpcd(frame, cols, ("gas_asoc_mmpcd", "gas_nasoc_mmpcd")),
-        "water_prod": pd.to_numeric(frame[cols["agua_mbd"]], errors="coerce") * 1000.0
+        "water_prod": base.coerce_rates(frame[cols["agua_mbd"]], "mexico agua_mbd") * 1000.0
         if "agua_mbd" in cols
         else pd.Series(np.nan, index=frame.index),
     }
@@ -346,14 +347,15 @@ def _parse_pozos_frame(frame: pd.DataFrame, cols: dict[str, str]) -> pa.Table:
         else entity_id
     )
     rates = {
-        "oil_prod": pd.to_numeric(frame[cols["petroleo_mbd"]], errors="coerce") * 1000.0
+        "oil_prod": base.coerce_rates(frame[cols["petroleo_mbd"]], "mexico petroleo_mbd") * 1000.0
         if "petroleo_mbd" in cols
         else pd.Series(np.nan, index=frame.index),
-        "condensate_prod": pd.to_numeric(frame[cols["condensado_mbd"]], errors="coerce") * 1000.0
+        "condensate_prod": base.coerce_rates(frame[cols["condensado_mbd"]], "mexico condensado_mbd")
+        * 1000.0
         if "condensado_mbd" in cols
         else pd.Series(np.nan, index=frame.index),
         "gas_prod": _sum_gas_mmpcd(frame, cols, ("gas_asociado_mmpcd", "gas_no_asociado_mmpcd")),
-        "water_prod": pd.to_numeric(frame[cols["agua_mbd"]], errors="coerce") * 1000.0
+        "water_prod": base.coerce_rates(frame[cols["agua_mbd"]], "mexico agua_mbd") * 1000.0
         if "agua_mbd" in cols
         else pd.Series(np.nan, index=frame.index),
     }

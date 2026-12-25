@@ -236,6 +236,7 @@ def _unpivot_stream(
     unit_kind: str,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
+    unparseable: list[Any] = []
     scale = units.BBL_PER_M3 if unit_kind == "liquid" else NM3_TO_SM3
     for row in rows:
         well_raw = str(row.get("wellNm") or "").strip()
@@ -253,6 +254,7 @@ def _unpivot_stream(
             try:
                 num = float(val)
             except TypeError, ValueError:
+                unparseable.append(val)
                 continue
             if not np.isfinite(num):
                 continue
@@ -268,6 +270,7 @@ def _unpivot_stream(
                     rate_col: (num * scale) / days,
                 }
             )
+    base.warn_unparseable(pd.Series(unparseable, dtype="object"), f"netherlands {rate_col}")
     return records
 
 
