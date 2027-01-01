@@ -14,7 +14,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -509,23 +509,40 @@ class IngestSummary:
     production_rows: int
     partitions: tuple[Path, ...]
     geo_counts: dict[str, int]
+    unreadable_files: dict[str, str] = field(default_factory=dict)
 
 
-class GeoIngestError(RuntimeError):
-    """Production was saved, but one or more geospatial layers could not be refreshed.
+def _describe_errors(errors: dict[str, str]) -> str:
+    return "; ".join(f"{name} ({msg})" for name, msg in sorted(errors.items()))
 
-    ``summary`` describes what was saved; ``errors`` maps each failed layer to its error.
-    A failed layer keeps its previously stored file, if any.
+
+class PartialIngestError(RuntimeError):
+    """Production was saved, but some of what the publisher offers could not be.
+
+    ``summary`` describes what was saved, and its ``unreadable_files`` maps each skipped
+    production file to its error. ``errors`` maps each failed geospatial layer to its error.
+    Rows and layers already stored for the failed parts are kept.
     """
 
-    def __init__(self, summary: IngestSummary, errors: dict[str, str]) -> None:
-        details = "; ".join(f"{kind} ({msg})" for kind, msg in sorted(errors.items()))
+    def __init__(self, summary: IngestSummary, errors: dict[str, str] | None = None) -> None:
+        self.summary = summary
+        self.errors = errors or {}
+        problems = [
+            f"{label} failed: {_describe_errors(failed)}"
+            for label, failed in (
+                ("production file(s)", summary.unreadable_files),
+                ("geo layer(s)", self.errors),
+            )
+            if failed
+        ]
         super().__init__(
             f"{summary.source}: {summary.production_rows:,} production rows saved, "
-            f"but geo layer(s) failed: {details}"
+            f"but {' and '.join(problems)}"
         )
-        self.summary = summary
-        self.errors = errors
+
+
+class GeoIngestError(PartialIngestError):
+    """Production was saved, but one or more geospatial layers could not be refreshed."""
 
 
 def _safe_remote_dest(work_dir: Path, remote_key: str) -> Path:
@@ -622,6 +639,22 @@ def _promote_staged_partitions(staged_map: dict[Path, Path]) -> None:
         staged_path.replace(live_path)
 
 
+def _restore_stored_rows(
+    unreadable: Sequence[base.RemoteFile], staged_map: dict[Path, Path]
+) -> None:
+    """Merge stored rows back into staged partitions that an unreadable file may cover."""
+    for live_path, staged_path in staged_map.items():
+        year = int(live_path.parent.name.removeprefix("year="))
+        covered = any(
+            (r.year_min is None or r.year_min <= year)
+            and (r.year_max is None or year <= r.year_max)
+            for r in unreadable
+        )
+        if covered and live_path.exists():
+            merged = _merge_partition(pq.read_table(live_path), pq.read_table(staged_path))
+            _atomic_write_parquet(merged, staged_path)
+
+
 def _discover_for_years(
     connector: base.Source,
     http: httpx2.Client,
@@ -692,8 +725,9 @@ class Store:
     ) -> IngestSummary:
         """Download, normalize, or mirror-sync a source's production and spatial tables.
 
-        Raises :class:`GeoIngestError` after saving everything else when a publisher's
-        geospatial layer fails.
+        After saving everything else, raises :class:`GeoIngestError` when a publisher's
+        geospatial layer fails, or :class:`PartialIngestError` when only production files
+        were unreadable.
         """
         connector = sources.get(source)
         _validate_ingest_args(
@@ -728,6 +762,7 @@ class Store:
                 options=options,
             )
 
+        unreadable: dict[str, str] = {}
         with tempfile.TemporaryDirectory(prefix="ogprod-") as tmp:
             work_dir = (self.root / "raw" / source) if keep_raw else Path(tmp)
             ingested, skipped, rows, partitions = self._ingest_production_layer(
@@ -739,6 +774,7 @@ class Store:
                 files=files,
                 client=client,
                 options=options,
+                unreadable=unreadable,
             )
             geo_counts, geo_errors = (
                 self._ingest_geo_layers(connector, work_dir, refresh=refresh, client=client)
@@ -755,9 +791,12 @@ class Store:
             production_rows=rows,
             partitions=tuple(dict.fromkeys(partitions)),
             geo_counts=geo_counts,
+            unreadable_files=unreadable,
         )
         if geo_errors:
             raise GeoIngestError(summary, geo_errors)
+        if unreadable:
+            raise PartialIngestError(summary)
         return summary
 
     def _ingest_from_mirror(
@@ -817,6 +856,7 @@ class Store:
         files: Sequence[str | Path] | None,
         client: httpx2.Client | None,
         options: dict[str, Any],
+        unreadable: dict[str, str],
     ) -> tuple[int, int, int, list[Path]]:
         prod_root = store_dir(self.root) / "production"
         prod_root.mkdir(parents=True, exist_ok=True)
@@ -857,6 +897,7 @@ class Store:
                         env_filter=env_filter,
                         staging_dir=staging_dir,
                         staged_map=staged_map,
+                        unreadable=unreadable,
                     )
             _promote_staged_partitions(staged_map)
             return result
@@ -900,8 +941,9 @@ class Store:
         current_year: int,
         policy: _ReplacementPolicy,
         env_filter: str | None = None,
-        staging_dir: Path | None = None,
-        staged_map: dict[Path, Path] | None = None,
+        staging_dir: Path,
+        staged_map: dict[Path, Path],
+        unreadable: dict[str, str],
     ) -> tuple[int, int, int, list[Path]]:
         ingested = 0
         skipped = 0
@@ -909,6 +951,7 @@ class Store:
         partitions: list[Path] = []
         batch: list[pa.Table] = []
         pending_records: dict[str, dict[str, Any]] = {}
+        failures: list[tuple[base.RemoteFile, base.UnreadableFileError]] = []
 
         for remote in remotes:
             if _should_skip_remote(remote, recorded, refresh=refresh, current_year=current_year):
@@ -916,7 +959,11 @@ class Store:
                 continue
             dest = _safe_remote_dest(work_dir, remote.key)
             dl = connector.fetch_production(remote, dest, client=http)
-            table = connector.parse_production(dl.path)
+            try:
+                table = connector.parse_production(dl.path)
+            except base.UnreadableFileError as err:
+                failures.append((remote, err))
+                continue
             if env_filter is not None:
                 table = _filter_table_environment(table, env_filter)
             batch.append(table)
@@ -946,6 +993,10 @@ class Store:
                 staging_dir=staging_dir,
                 staged_map=staged_map,
             )
+        if failures and not ingested:
+            raise failures[0][1]
+        _restore_stored_rows([remote for remote, _ in failures], staged_map)
+        unreadable.update({r.key: f"{type(err).__name__}: {err}" for r, err in failures})
         recorded.update(pending_records)
         return ingested, skipped, rows, partitions
 

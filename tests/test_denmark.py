@@ -6,6 +6,7 @@ import io
 import zipfile
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import geopandas as gpd
 import httpx2
@@ -15,9 +16,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from shapely.geometry import Point, box
 
-from ogprod import schema, sources, units
-from ogprod.sources import denmark
-from ogprod.store import Store
+from ogprod import schema, sources, store, units
+from ogprod.sources import base, denmark
+from ogprod.store import PartialIngestError, Store
 
 _OIL_FACTOR = 1_000.0 * units.BBL_PER_M3
 _GAS_FACTOR = 1_000.0 * denmark.NM3_TO_SM3  # MM Nm³ -> e3m3 at 15 °C
@@ -225,6 +226,14 @@ def test_parse_pdf_report_iso_locale(tmp_path: Path) -> None:
     assert syd["entity_name"] == "Syd Arne"
     assert syd["oil_prod"] == pytest.approx(1019.2 * _OIL_FACTOR / 31, rel=1e-6)
     assert syd["gas_prod"] == pytest.approx(4.7 * _GAS_FACTOR / 31, rel=1e-6)
+
+
+def test_parse_report_flags_only_textless_pdfs_as_unreadable() -> None:
+    with pytest.raises(base.UnreadableFileError, match="no extractable text"):
+        denmark.parse_production(io.BytesIO(_tiny_pdf([])))
+    with pytest.raises(ValueError, match="report month") as exc_info:
+        denmark.parse_production(io.BytesIO(_tiny_pdf(["Maintenance"])))
+    assert not isinstance(exc_info.value, base.UnreadableFileError)
 
 
 def test_parse_report_rejects_total_mismatch_and_missing_total() -> None:
@@ -461,3 +470,62 @@ def test_store_ingests_denmark_reports(tmp_path: Path) -> None:
     assert set(df["field_id"]) == {"DAN", "SYD ARNE", "TYRA SE"}
     periods = set(pd.to_datetime(df["period"]).dt.strftime("%Y-%m"))
     assert periods == {"2023-12", "2025-02", "2026-10"}
+
+
+def _monthly_pdf(month: str) -> bytes:
+    return _tiny_pdf([line.replace("October 2026", month) for line in _PDF_LINES])
+
+
+def _ingest_reports(db: Store, reports: dict[str, bytes], **options: Any) -> None:
+    links = "".join(f'<a href="/{i}">{month}</a>' for i, month in enumerate(reports))
+    page = f"<h4>SI Units</h4><table><tbody><tr><td>{links}</td></tr></tbody></table>"
+    bodies = list(reports.values())
+
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        name = req.url.path.strip("/")
+        content = bodies[int(name)] if name.isdigit() else page.encode()
+        return httpx2.Response(200, content=content, request=req)
+
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as client:
+        db.ingest("denmark", origin="publisher", geo_layers=False, client=client, **options)
+
+
+def _stored_months(db: Store) -> set[str]:
+    return set(pd.to_datetime(db.production(source="denmark")["period"]).dt.strftime("%Y-%m"))
+
+
+def test_store_skips_and_reports_unreadable_month(tmp_path: Path) -> None:
+    db = Store(tmp_path)
+    reports = {"October 2026": _monthly_pdf("October 2026"), "November 2026": _tiny_pdf([])}
+    with pytest.raises(PartialIngestError, match=r"denmark_2026_11\.pdf") as exc_info:
+        _ingest_reports(db, reports)
+    assert set(exc_info.value.summary.unreadable_files) == {"denmark_2026_11.pdf"}
+    assert exc_info.value.summary.files_ingested == 1
+    assert _stored_months(db) == {"2026-10"}
+    assert set(db.manifest()["sources"]["denmark"]["files"]) == {"denmark_2026_10.pdf"}
+
+    _ingest_reports(db, {**reports, "November 2026": _monthly_pdf("November 2026")})
+    assert _stored_months(db) == {"2026-10", "2026-11"}
+
+
+@pytest.mark.parametrize("batch_rows", [1, 1_000_000])
+@pytest.mark.parametrize("bad_month", ["September 2026", "October 2026", "November 2026"])
+def test_store_keeps_stored_month_that_becomes_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_month: str, batch_rows: int
+) -> None:
+    monkeypatch.setattr(store, "_BATCH_ROWS", batch_rows)
+    db = Store(tmp_path)
+    months = ["September 2026", "October 2026", "November 2026"]
+    reports = {month: _monthly_pdf(month) for month in months}
+    _ingest_reports(db, reports)
+    before = db.production(source="denmark")
+    with pytest.raises(PartialIngestError):
+        _ingest_reports(db, {**reports, bad_month: _tiny_pdf([])}, refresh=True)
+    pd.testing.assert_frame_equal(db.production(source="denmark"), before)
+
+
+def test_store_fails_when_no_report_is_readable(tmp_path: Path) -> None:
+    db = Store(tmp_path)
+    with pytest.raises(base.UnreadableFileError):
+        _ingest_reports(db, {"November 2026": _tiny_pdf([])})
+    assert db.production(source="denmark").empty

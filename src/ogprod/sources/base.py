@@ -46,6 +46,14 @@ _MISSING_VALUE_MARKERS = frozenset(
 )
 
 
+class UnreadableFileError(ValueError):
+    """A published file holds no machine-readable data at all, such as an image-only PDF.
+
+    Publisher ingests skip such a file and report it. Raise a plain :class:`ValueError` for
+    a file that has content but does not parse: that fails the whole source.
+    """
+
+
 class UnparseableValueWarning(UserWarning):
     """Published values were stored as missing because they are not readable as numbers."""
 

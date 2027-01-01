@@ -221,7 +221,10 @@ def report_lines(raw: base.RawFile) -> list[str]:
     if data.startswith(b"%PDF"):
         reader = pypdf.PdfReader(io.BytesIO(data))
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
-        return [line for line in (_clean_text(x) for x in text.splitlines()) if line]
+        lines = [line for line in (_clean_text(x) for x in text.splitlines()) if line]
+        if not lines:
+            raise base.UnreadableFileError("ENS report PDF has no extractable text (image-only)")
+        return lines
     return _html_lines(_decode_html(data))
 
 

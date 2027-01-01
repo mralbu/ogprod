@@ -5,6 +5,8 @@ If one regulator portal fails, healthy sources are still published to the Huggin
 v2 mirror before the script exits non-zero so GitHub Actions alerts the maintainer.
 A failed geospatial layer (reported as ``<source>/geo/<kind>``) is held back on its own:
 the source's production is still published and the mirror keeps its last good layer.
+A production file with no machine-readable data (``<source>/production/<file>``) is skipped
+the same way: the source's other files are still published.
 """
 
 from __future__ import annotations
@@ -163,8 +165,10 @@ def _ingest_one(
         summary = db.ingest(
             source, origin="publisher", refresh=True, geo_layers=geo_layers, recent=recent
         )
-    except store.GeoIngestError as err:
-        return err.summary, err.errors
+    except store.PartialIngestError as err:
+        failed = {f"production/{key}": msg for key, msg in err.summary.unreadable_files.items()}
+        failed |= {f"geo/{kind}": msg for kind, msg in err.errors.items()}
+        return err.summary, failed
     return summary, {}
 
 
@@ -187,10 +191,10 @@ def ingest_sources(
 
     for src in selected_sources:
         try:
-            summary, geo_errors = _ingest_one(target_db, src, recent=recent, geo_layers=geo_layers)
-            for kind, message in geo_errors.items():
-                failed[f"{src}/geo/{kind}"] = message
-                print(f"[error] {src}/geo/{kind} failed: {message}", file=sys.stderr)
+            summary, errors = _ingest_one(target_db, src, recent=recent, geo_layers=geo_layers)
+            for part, message in errors.items():
+                failed[f"{src}/{part}"] = message
+                print(f"[error] {src}/{part} failed: {message}", file=sys.stderr)
             print(
                 f"[ok] {src}: {summary.production_rows:,} rows, "
                 f"{len(summary.partitions)} partition(s), geo={summary.geo_counts}"

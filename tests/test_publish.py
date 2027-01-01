@@ -17,6 +17,7 @@ from ogprod import (
     GeoIngestError,
     IngestSummary,
     MirrorError,
+    PartialIngestError,
     Store,
     mirror,
     schema,
@@ -1204,3 +1205,26 @@ def test_ci_refresh_publishes_production_when_geo_ingest_fails(tmp_path: Path) -
     assert outcome.failed == {"norway/geo/facilities": "ValueError: bad shapefile"}
     paths = {op.path_in_repo for op in api.commits[0]["operations"]}
     assert paths == {"production/source=norway/year=2026/data.parquet", "manifest.json"}
+
+
+def test_ci_refresh_publishes_other_files_when_one_is_unreadable(tmp_path: Path) -> None:
+    error = "UnreadableFileError: no extractable text"
+
+    class StubStore(Store):
+        def ingest(self, source: str, **_kwargs: Any) -> IngestSummary:
+            _populate_store(self.root, source=source, rows=_month_rows([100.0]))
+            raise PartialIngestError(IngestSummary(source, 1, 0, 1, (), {}, {"nov.pdf": error}))
+
+    api = FakeHfApi(manifest=mirror.merge_mirror_manifest(None, {}), tmp_dir=tmp_path)
+    outcome = ci_refresh.run_refresh(
+        ["norway"],
+        db=StubStore(tmp_path / "data"),
+        recent=False,
+        publish_fn=lambda **kw: publish_mirror.publish_store(
+            **kw, api=api, operation_classes=(FakeAdd, FakeDelete)
+        ),
+    )
+    assert outcome.succeeded == ("norway",)
+    assert outcome.failed == {"norway/production/nov.pdf": error}
+    paths = {op.path_in_repo for op in api.commits[0]["operations"]}
+    assert "production/source=norway/year=2026/data.parquet" in paths
