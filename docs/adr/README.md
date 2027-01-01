@@ -20,3 +20,4 @@ Context, Decision, Consequences.
 | [0013](0013-mass-to-barrel-conversion.md) | Mass-to-barrel conversion for mass-reported liquids (Italy UNMIG) and footer methodology note |
 | [0014](0014-display-name-normalization.md) | Normalize Layer-1 display names centrally while keeping join keys untouched |
 | [0015](0015-independent-layers-and-publish-gate.md) | Publish production and geo independently, and gate each published month |
+| [0016](0016-plausible-analytics.md) | Plausible page views alongside GoatCounter, injected only in the production site build |

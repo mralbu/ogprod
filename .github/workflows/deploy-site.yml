@@ -142,6 +142,8 @@ jobs:
           VITE_SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
           # Repository variable, e.g. https://ogprod.goatcounter.com/count; unset disables analytics.
           VITE_GOATCOUNTER_URL: ${{ vars.GOATCOUNTER_URL }}
+          # Self-hosted Plausible; empty (disabled) in forks.
+          VITE_PLAUSIBLE_SCRIPT_URL: ${{ github.repository == 'mralbu/ogprod' && 'https://orca-prep.exe.xyz/js/pa-TKrplreGxfNAt1_T4j7mO.js' || '' }}
           # Optional Google Search Console verification filename (e.g. google11593107eb0932c1.html).
           VITE_GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
         run: npm run build

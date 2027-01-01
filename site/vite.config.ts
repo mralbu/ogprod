@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+import { plausibleTags } from "./src/lib/plausible";
 
 const SITE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -106,9 +107,16 @@ function siteMetadataPlugin(): Plugin {
   };
 }
 
+function plausiblePlugin(): Plugin {
+  return {
+    name: "ogprod-plausible",
+    transformIndexHtml: () => plausibleTags(process.env.VITE_PLAUSIBLE_SCRIPT_URL),
+  };
+}
+
 export default defineConfig({
   base: process.env.VITE_BASE_PATH ?? "/",
-  plugins: [react(), tailwindcss(), exposeLlmsTxt(), siteMetadataPlugin()],
+  plugins: [react(), tailwindcss(), exposeLlmsTxt(), siteMetadataPlugin(), plausiblePlugin()],
   build: {
     target: "es2022",
     sourcemap: false,
